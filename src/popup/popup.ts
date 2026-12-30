@@ -42,7 +42,12 @@ let currentTabId: number | null = null;
 let currentTabRestricted = false;
 let currentState: SessionStatus | null = null;
 let currentSettings: ExtensionSettings | null = null;
-let currentKeys: ApiKeys = { groqApiKey: '', geminiApiKey: '', openaiApiKey: '' };
+let currentKeys: ApiKeys = {
+  deepgramApiKey: '',
+  groqApiKey: '',
+  geminiApiKey: '',
+  openaiApiKey: '',
+};
 let currentHistory: SubtitleEntry[] = [];
 
 function isRestrictedUrl(url: string | undefined): boolean {
@@ -123,6 +128,7 @@ function renderLanguageGrid(): void {
 
 function hasKeyForEngine(engine: EngineProvider): boolean {
   if (engine === 'local') return true;
+  if (engine === 'deepgram') return Boolean(currentKeys.deepgramApiKey);
   if (engine === 'groq') return Boolean(currentKeys.groqApiKey);
   if (engine === 'gemini') return Boolean(currentKeys.geminiApiKey);
   return Boolean(currentKeys.openaiApiKey);

@@ -30,6 +30,7 @@ declare global {
   let modelProgress: number | null = null;
   let lastError: string | null = null;
   let lastEntry: SubtitleEntry | null = null;
+  let previousEntry: SubtitleEntry | null = null;
 
   let hideTimer: number | null = null;
   let isHovering = false;
@@ -42,6 +43,7 @@ declare global {
   let controlsBar: HTMLDivElement | null = null;
   let statusPill: HTMLDivElement | null = null;
   let captionBox: HTMLDivElement | null = null;
+  let prevPtBrEl: HTMLDivElement | null = null;
   let originalRow: HTMLDivElement | null = null;
   let langBadge: HTMLSpanElement | null = null;
   let originalTextEl: HTMLSpanElement | null = null;
@@ -220,6 +222,17 @@ declare global {
       .caption-box.visible {
         display: flex;
       }
+      .prev-ptbr {
+        display: none;
+        font-size: 0.84em;
+        font-weight: 500;
+        opacity: 0.76;
+        line-height: 1.26;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+      }
+      .prev-ptbr.visible {
+        display: block;
+      }
       .original-row {
         display: none;
         align-items: center;
@@ -341,6 +354,9 @@ declare global {
     const box = document.createElement('div');
     box.className = 'caption-box';
 
+    const prevPtbr = document.createElement('div');
+    prevPtbr.className = 'prev-ptbr';
+
     const origRow = document.createElement('div');
     origRow.className = 'original-row';
     const badge = document.createElement('span');
@@ -351,7 +367,7 @@ declare global {
     const ptbr = document.createElement('div');
     ptbr.className = 'ptbr-text';
 
-    box.append(origRow, ptbr);
+    box.append(prevPtbr, origRow, ptbr);
     wrap.append(controls, status, box);
 
     wrap.addEventListener('mouseenter', () => {
@@ -373,6 +389,7 @@ declare global {
     controlsBar = controls;
     statusPill = status;
     captionBox = box;
+    prevPtBrEl = prevPtbr;
     originalRow = origRow;
     langBadge = badge;
     originalTextEl = origText;
@@ -402,10 +419,11 @@ declare global {
   }
 
   function applyStyle(): void {
-    if (!rootWrap || !captionBox || !ptBrTextEl || !originalRow || !bilingualBtn) return;
+    if (!rootWrap || !captionBox || !prevPtBrEl || !ptBrTextEl || !originalRow || !bilingualBtn) return;
     rootWrap.style.bottom = `${styleSettings.bottomOffsetPx}px`;
     captionBox.style.fontSize = `${styleSettings.fontSize}px`;
     captionBox.style.background = `rgba(0, 0, 0, ${styleSettings.bgOpacity.toFixed(2)})`;
+    prevPtBrEl.style.color = styleSettings.textColor;
     ptBrTextEl.style.color = styleSettings.textColor;
     originalRow.style.color = styleSettings.originalColor;
 
@@ -428,6 +446,7 @@ declare global {
     hideTimer = window.setTimeout(() => {
       if (!isHovering && !isDragging) {
         lastEntry = null;
+        previousEntry = null;
         render();
       }
     }, styleSettings.autoHideSeconds * 1000);
@@ -442,7 +461,7 @@ declare global {
     ensureOverlay();
     syncMountTarget();
 
-    if (!rootWrap || !statusPill || !captionBox || !originalRow || !langBadge || !originalTextEl || !ptBrTextEl || !controlsBar) {
+    if (!rootWrap || !statusPill || !captionBox || !prevPtBrEl || !originalRow || !langBadge || !originalTextEl || !ptBrTextEl || !controlsBar) {
       return;
     }
 
@@ -482,6 +501,20 @@ declare global {
     }
 
     if (showCaption && lastEntry) {
+      const showPrev = Boolean(
+        previousEntry &&
+          previousEntry.ptBr.trim() &&
+          Date.now() - previousEntry.timestampMs <= 12000 &&
+          previousEntry.ptBr.trim() !== lastEntry.ptBr.trim(),
+      );
+      if (showPrev && previousEntry) {
+        prevPtBrEl.textContent = previousEntry.ptBr;
+        prevPtBrEl.classList.add('visible');
+      } else {
+        prevPtBrEl.textContent = '';
+        prevPtBrEl.classList.remove('visible');
+      }
+
       ptBrTextEl.textContent = lastEntry.ptBr;
       const showOrig = styleSettings.bilingual && Boolean(lastEntry.original.trim());
       if (showOrig) {
@@ -494,6 +527,8 @@ declare global {
       }
       captionBox.classList.add('visible');
     } else {
+      prevPtBrEl.textContent = '';
+      prevPtBrEl.classList.remove('visible');
       captionBox.classList.remove('visible');
     }
 
@@ -527,6 +562,9 @@ declare global {
       } satisfies RuntimeMessage)
       .then((resp: { ok?: boolean; entry?: SubtitleEntry } | undefined) => {
         if (resp?.ok && resp.entry && preferNativeTracks) {
+          if (resp.entry.id !== lastEntry?.id && lastEntry?.ptBr.trim()) {
+            previousEntry = lastEntry;
+          }
           lastEntry = resp.entry;
           render();
           scheduleAutoHide();
@@ -587,6 +625,9 @@ declare global {
     }
 
     if (message.type === 'OVERLAY_SET_SUBTITLE') {
+      if (message.entry.id !== lastEntry?.id && lastEntry?.ptBr.trim()) {
+        previousEntry = lastEntry;
+      }
       lastEntry = message.entry;
       sessionActive = true;
       render();
@@ -606,6 +647,7 @@ declare global {
       lastError = message.lastError;
       if (!sessionActive && message.phase === 'idle') {
         lastEntry = null;
+        previousEntry = null;
         clearHideTimer();
       }
       render();

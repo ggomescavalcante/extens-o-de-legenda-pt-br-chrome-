@@ -101,7 +101,7 @@ describe('cloud-providers', () => {
     );
 
     expect(result).toEqual({ original: 'Hello everyone!', ptBr: 'Olá pessoal!' });
-    expect(partials).toEqual(['Olá', 'Olá pessoal!']);
+    expect(partials).toEqual(['Olá pessoal!']);
     expect(partials.join(' ')).not.toContain('internal reasoning');
 
     const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
@@ -237,22 +237,31 @@ describe('cloud-providers', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('migrates legacy v1.0.x latency defaults and gemini-2.5-flash to real-time v2 defaults', () => {
+  it('migrates legacy v1 and v2 latency defaults and gemini-2.5-flash to v3 defaults', () => {
     expect(DEFAULT_SETTINGS.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
-    expect(DEFAULT_SETTINGS.audio.maxChunkDurationMs).toBe(1800);
-    expect(DEFAULT_SETTINGS.audio.silenceDurationMs).toBe(260);
+    expect(DEFAULT_SETTINGS.audio.maxChunkDurationMs).toBe(3000);
+    expect(DEFAULT_SETTINGS.audio.silenceDurationMs).toBe(320);
 
-    const { settings, migrated } = migrateStoredSettings({
+    const v1 = migrateStoredSettings({
       geminiModel: 'gemini-2.5-flash',
       audio: { maxChunkDurationMs: 5000, silenceDurationMs: 550 },
     });
-    expect(migrated).toBe(true);
-    expect(settings.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
-    expect(settings.geminiModel).toBe('gemini-3.5-flash-lite');
-    expect(settings.audio.maxChunkDurationMs).toBe(1800);
-    expect(settings.audio.silenceDurationMs).toBe(260);
+    expect(v1.migrated).toBe(true);
+    expect(v1.settings.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
+    expect(v1.settings.geminiModel).toBe('gemini-3.5-flash-lite');
+    expect(v1.settings.audio.maxChunkDurationMs).toBe(3000);
+    expect(v1.settings.audio.silenceDurationMs).toBe(320);
 
-    // Already on v2 -> preserves explicit user customization (even 5000ms)
+    const v2 = migrateStoredSettings({
+      settingsVersion: 2,
+      audio: { maxChunkDurationMs: 1800, silenceDurationMs: 260 },
+    });
+    expect(v2.migrated).toBe(true);
+    expect(v2.settings.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
+    expect(v2.settings.audio.maxChunkDurationMs).toBe(3000);
+    expect(v2.settings.audio.silenceDurationMs).toBe(320);
+
+    // Already on v3 -> preserves explicit user customization (even 5000ms)
     const manual = migrateStoredSettings({
       settingsVersion: CURRENT_SETTINGS_VERSION,
       audio: { maxChunkDurationMs: 5000, silenceDurationMs: 550 },
@@ -261,7 +270,11 @@ describe('cloud-providers', () => {
     expect(manual.settings.audio.maxChunkDurationMs).toBe(5000);
     expect(manual.settings.audio.silenceDurationMs).toBe(550);
 
-    const custom = mergeSettings(DEFAULT_SETTINGS, { geminiModel: 'gemini-3.8-flash' });
+    const custom = mergeSettings(DEFAULT_SETTINGS, {
+      engine: 'deepgram',
+      geminiModel: 'gemini-3.8-flash',
+    });
+    expect(custom.engine).toBe('deepgram');
     expect(custom.geminiModel).toBe('gemini-3.8-flash');
   });
 
@@ -286,6 +299,15 @@ describe('cloud-providers', () => {
   });
 
   it('validates API keys and detects recommended Gemini model via testCloudProviderKey', async () => {
+    const dgOkFetch = vi.fn().mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    expect(await testCloudProviderKey('deepgram', 'dg_fake_key', dgOkFetch)).toMatchObject({
+      ok: true,
+    });
+    expect(String(dgOkFetch.mock.calls[0]?.[0] ?? '')).toBe('https://api.deepgram.com/v1/projects');
+    expect((dgOkFetch.mock.calls[0]?.[1] as { headers?: Record<string, string> })?.headers).toEqual({
+      Authorization: 'Token dg_fake_key',
+    });
+
     const okFetch = vi.fn().mockResolvedValueOnce(new Response('{}', { status: 200 }));
     expect(await testCloudProviderKey('groq', 'gsk_ok', okFetch)).toMatchObject({ ok: true });
 

@@ -27,6 +27,15 @@
           </div>
 
           <div class="engine-grid" id="engine-cards">
+            <label class="engine-option" data-engine="deepgram">
+              <input type="radio" name="engine" value="deepgram" />
+              <div class="engine-option-top">
+                <span class="engine-name">Deepgram Nova-3</span>
+                <span class="chip chip-fast">~300ms · Tempo Real</span>
+              </div>
+              <p class="engine-desc">Streaming contínuo via WebSocket nos 6 idiomas sem cortar frases. Créditos grátis em <code>console.deepgram.com</code>.</p>
+            </label>
+
             <label class="engine-option" data-engine="local">
               <input type="radio" name="engine" value="local" />
               <div class="engine-option-top">
@@ -107,6 +116,17 @@
             <p class="helper-text">As chaves ficam armazenadas exclusivamente em <code>chrome.storage.local</code> e nunca são sincronizadas ou enviadas para terceiros além do provedor escolhido.</p>
 
             <div class="api-list">
+              <div class="api-row">
+                <label for="deepgram-key">Chave Deepgram API (Streaming em Tempo Real · ~300ms)</label>
+                <div class="api-input-group">
+                  <input type="password" id="deepgram-key" placeholder="Cole sua chave da Deepgram (console.deepgram.com)..." autocomplete="off" />
+                  <button type="button" class="btn-icon" data-toggle-pass="deepgram-key">Mostrar</button>
+                  <button type="button" class="btn btn-primary" data-save-provider="deepgram">Salvar</button>
+                  <button type="button" class="btn btn-secondary" data-test-provider="deepgram">Testar chave</button>
+                </div>
+                <div class="key-feedback" id="deepgram-feedback"></div>
+              </div>
+
               <div class="api-row">
                 <label for="groq-key">Chave Groq API</label>
                 <div class="api-input-group">
@@ -230,12 +250,12 @@
             </div>
 
             <div class="field">
-              <label for="opt-silence">Pausa para fechar frase: <strong id="val-silence">260ms</strong></label>
+              <label for="opt-silence">Pausa para fechar frase: <strong id="val-silence">320ms</strong></label>
               <input type="range" id="opt-silence" min="150" max="1500" step="20" />
             </div>
 
             <div class="field">
-              <label for="opt-max-chunk">Duração máxima do bloco: <strong id="val-max-chunk">1.8s</strong></label>
+              <label for="opt-max-chunk">Duração máxima do bloco: <strong id="val-max-chunk">3.0s</strong></label>
               <input type="range" id="opt-max-chunk" min="1000" max="10000" step="200" />
             </div>
 

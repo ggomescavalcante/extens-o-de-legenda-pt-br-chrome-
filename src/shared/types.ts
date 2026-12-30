@@ -1,6 +1,6 @@
 import type { SourceLanguageCode } from './languages';
 
-export type EngineProvider = 'local' | 'groq' | 'gemini' | 'openai';
+export type EngineProvider = 'local' | 'deepgram' | 'groq' | 'gemini' | 'openai';
 
 export type LocalWhisperModel =
   | 'onnx-community/whisper-base'
@@ -35,6 +35,7 @@ export interface ExtensionSettings {
 }
 
 export interface ApiKeys {
+  deepgramApiKey: string;
   groqApiKey: string;
   geminiApiKey: string;
   openaiApiKey: string;

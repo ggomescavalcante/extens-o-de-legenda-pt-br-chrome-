@@ -22,6 +22,7 @@ const localProgressBar = document.getElementById('local-progress-bar') as HTMLDi
 const localStatus = document.getElementById('local-status') as HTMLDivElement;
 const translatorStatus = document.getElementById('translator-status') as HTMLDivElement;
 
+const deepgramKeyInput = document.getElementById('deepgram-key') as HTMLInputElement;
 const groqKeyInput = document.getElementById('groq-key') as HTMLInputElement;
 const geminiKeyInput = document.getElementById('gemini-key') as HTMLInputElement;
 const geminiModelSelect = document.getElementById('gemini-model') as HTMLSelectElement;
@@ -146,12 +147,20 @@ function setSavedFeedback(
   }
 }
 
+function getKeyInputForProvider(provider: Exclude<EngineProvider, 'local'>): HTMLInputElement {
+  if (provider === 'deepgram') return deepgramKeyInput;
+  if (provider === 'groq') return groqKeyInput;
+  if (provider === 'gemini') return geminiKeyInput;
+  return openaiKeyInput;
+}
+
 async function saveProviderKey(
   provider: Exclude<EngineProvider, 'local'>,
   rawValue: string,
   showFeedback = true,
 ): Promise<void> {
   const trimmed = rawValue.trim();
+  if (provider === 'deepgram') await saveApiKeys({ deepgramApiKey: trimmed });
   if (provider === 'groq') await saveApiKeys({ groqApiKey: trimmed });
   if (provider === 'gemini') await saveApiKeys({ geminiApiKey: trimmed });
   if (provider === 'openai') await saveApiKeys({ openaiApiKey: trimmed });
@@ -163,9 +172,11 @@ async function init(): Promise<void> {
   populateLanguages();
   currentSettings = await getSettings();
   const keys = await getApiKeys();
+  deepgramKeyInput.value = keys.deepgramApiKey;
   groqKeyInput.value = keys.groqApiKey;
   geminiKeyInput.value = keys.geminiApiKey;
   openaiKeyInput.value = keys.openaiApiKey;
+  if (keys.deepgramApiKey) setSavedFeedback('deepgram', true);
   if (keys.groqApiKey) setSavedFeedback('groq', true);
   if (keys.geminiApiKey) setSavedFeedback('gemini', true);
   if (keys.openaiApiKey) setSavedFeedback('openai', true);
@@ -287,6 +298,7 @@ async function init(): Promise<void> {
     input.addEventListener('blur', flushSave);
   };
 
+  bindKeyInput('deepgram', deepgramKeyInput);
   bindKeyInput('groq', groqKeyInput);
   bindKeyInput('gemini', geminiKeyInput);
   bindKeyInput('openai', openaiKeyInput);
@@ -295,8 +307,7 @@ async function init(): Promise<void> {
   document.querySelectorAll<HTMLButtonElement>('[data-save-provider]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const provider = btn.dataset.saveProvider as Exclude<EngineProvider, 'local'>;
-      const input =
-        provider === 'groq' ? groqKeyInput : provider === 'gemini' ? geminiKeyInput : openaiKeyInput;
+      const input = getKeyInputForProvider(provider);
       const existing = keyDebounceTimers[provider];
       if (existing !== undefined) {
         window.clearTimeout(existing);
@@ -320,8 +331,7 @@ async function init(): Promise<void> {
   document.querySelectorAll<HTMLButtonElement>('[data-test-provider]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const provider = btn.dataset.testProvider as Exclude<EngineProvider, 'local'>;
-      const input =
-        provider === 'groq' ? groqKeyInput : provider === 'gemini' ? geminiKeyInput : openaiKeyInput;
+      const input = getKeyInputForProvider(provider);
       const feedback = document.getElementById(`${provider}-feedback`) as HTMLDivElement;
 
       // Save key first

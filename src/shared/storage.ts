@@ -7,7 +7,7 @@ import type {
   SubtitleEntry,
 } from './types';
 
-export const CURRENT_SETTINGS_VERSION = 2;
+export const CURRENT_SETTINGS_VERSION = 3;
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   settingsVersion: CURRENT_SETTINGS_VERSION,
@@ -27,13 +27,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
   audio: {
     vadThreshold: 0.012,
-    silenceDurationMs: 260,
-    maxChunkDurationMs: 1800,
+    silenceDurationMs: 320,
+    maxChunkDurationMs: 3000,
     preferNativeTracks: false,
   },
 };
 
 export const DEFAULT_API_KEYS: ApiKeys = {
+  deepgramApiKey: '',
   groqApiKey: '',
   geminiApiKey: '',
   openaiApiKey: '',
@@ -68,6 +69,7 @@ export function mergeSettings(
 
   const nextEngine =
     partial.engine === 'local' ||
+    partial.engine === 'deepgram' ||
     partial.engine === 'groq' ||
     partial.engine === 'gemini' ||
     partial.engine === 'openai'
@@ -165,10 +167,16 @@ export function migrateStoredSettings(
   }
 
   const nextAudio = { ...merged.audio };
-  if (stored.audio?.maxChunkDurationMs === 5000) {
+  if (
+    stored.audio?.maxChunkDurationMs === 5000 ||
+    stored.audio?.maxChunkDurationMs === 1800
+  ) {
     nextAudio.maxChunkDurationMs = DEFAULT_SETTINGS.audio.maxChunkDurationMs;
   }
-  if (stored.audio?.silenceDurationMs === 550) {
+  if (
+    stored.audio?.silenceDurationMs === 550 ||
+    stored.audio?.silenceDurationMs === 260
+  ) {
     nextAudio.silenceDurationMs = DEFAULT_SETTINGS.audio.silenceDurationMs;
   }
 
@@ -225,6 +233,7 @@ export async function getApiKeys(): Promise<ApiKeys> {
   const result = await chrome.storage.local.get(API_KEYS_KEY);
   const stored = (result[API_KEYS_KEY] as Partial<ApiKeys> | undefined) ?? {};
   return {
+    deepgramApiKey: typeof stored.deepgramApiKey === 'string' ? stored.deepgramApiKey.trim() : '',
     groqApiKey: typeof stored.groqApiKey === 'string' ? stored.groqApiKey.trim() : '',
     geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey.trim() : '',
     openaiApiKey: typeof stored.openaiApiKey === 'string' ? stored.openaiApiKey.trim() : '',
@@ -234,6 +243,10 @@ export async function getApiKeys(): Promise<ApiKeys> {
 export async function saveApiKeys(partial: Partial<ApiKeys>): Promise<ApiKeys> {
   const current = await getApiKeys();
   const next: ApiKeys = {
+    deepgramApiKey:
+      typeof partial.deepgramApiKey === 'string'
+        ? partial.deepgramApiKey.trim()
+        : current.deepgramApiKey,
     groqApiKey:
       typeof partial.groqApiKey === 'string' ? partial.groqApiKey.trim() : current.groqApiKey,
     geminiApiKey:

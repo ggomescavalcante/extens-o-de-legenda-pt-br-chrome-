@@ -184,6 +184,12 @@ async function startCaptureForTab(requestedTabId?: number): Promise<{ ok: boolea
   const settings = await getSettings();
   const apiKeys = await getApiKeys();
 
+  if (settings.engine === 'deepgram' && !apiKeys.deepgramApiKey) {
+    return {
+      ok: false,
+      error: 'Configure sua chave de API da Deepgram nas Configurações antes de iniciar.',
+    };
+  }
   if (settings.engine === 'groq' && !apiKeys.groqApiKey) {
     return {
       ok: false,

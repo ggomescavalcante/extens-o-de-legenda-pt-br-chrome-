@@ -248,7 +248,7 @@ async function consumeGeminiSseStream(
 
     if (onPartial) {
       const partial = parseStreamedSubtitleText(accumulated, bilingual);
-      if (partial.ptBr.length >= 2 && partial.ptBr !== lastEmittedPt) {
+      if (partial.ptBr.trim().length >= 4 && partial.ptBr !== lastEmittedPt) {
         lastEmittedPt = partial.ptBr;
         onPartial(partial);
       }
@@ -299,7 +299,7 @@ export async function transcribeAndTranslateWithGemini(
   const audioBase64 = arrayBufferToBase64(wav);
   const ctxLine =
     recentContext.length > 0
-      ? `Contexto anterior (não repita): "${recentContext.slice(-2).join(' / ')}"`
+      ? `Trecho já legendado antes (NÃO repita estas palavras): "${recentContext.slice(-2).join(' / ')}"`
       : '';
 
   const formatInstruction = bilingual
@@ -307,8 +307,8 @@ export async function transcribeAndTranslateWithGemini(
     : 'Formato obrigatório (sem markdown):\nPT: <tradução pt-BR>';
 
   const prompt = [
-    `Traduza a fala em ${lang.labelPtBr} (${lang.nativeLabel}) para legenda natural em Português Brasileiro.`,
-    'Se não houver fala humana inteligível, responda exatamente: NONE',
+    `Traduza apenas a fala NOVA deste áudio em ${lang.labelPtBr} (${lang.nativeLabel}) para Português Brasileiro natural.`,
+    'Se não houver fala humana inteligível ou nada novo além do contexto, responda exatamente: NONE',
     ctxLine,
     formatInstruction,
   ]
@@ -527,7 +527,11 @@ export async function testCloudProviderKey(
 
   try {
     let res: Response;
-    if (provider === 'groq') {
+    if (provider === 'deepgram') {
+      res = await fetchImpl('https://api.deepgram.com/v1/projects', {
+        headers: { Authorization: `Token ${key}` },
+      });
+    } else if (provider === 'groq') {
       res = await fetchImpl('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key}` },
       });

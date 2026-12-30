@@ -124,4 +124,29 @@ describe('AudioChunker', () => {
     }
     expect(emittedReason).toBe('silence');
   });
+
+  it('uses Smart Dip Splitting between 78% and 100% of maxChunkDurationMs on vocal energy dips', () => {
+    const chunker = new AudioChunker({
+      sampleRate: 16000,
+      vadThreshold: 0.012,
+      silenceDurationMs: 320,
+      minSpeechMs: 450,
+      maxChunkDurationMs: 3000,
+      overlapMs: 220,
+      preRollMs: 0,
+      adaptiveNoiseFloor: false,
+    });
+
+    // 2350ms of strong speech (47 blocks x 50ms) -> right above softMaxMs = 2340ms (78% of 3000ms)
+    for (let i = 0; i < 47; i++) {
+      expect(chunker.push(makeBlock(0.12))).toHaveLength(0);
+    }
+
+    // Brief energy dip (0.04 < 0.12 * 0.55 = 0.066, yet still above vadThreshold 0.012)
+    const emitted = chunker.push(makeBlock(0.04));
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].reason).toBe('dip');
+    expect(emitted[0].durationMs).toBeGreaterThanOrEqual(2340);
+    expect(emitted[0].durationMs).toBeLessThan(3000);
+  });
 });

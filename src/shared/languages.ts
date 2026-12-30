@@ -9,6 +9,7 @@ export interface SupportedLanguage {
   iso6391: string;
   whisperLanguage: string;
   translateCode: string;
+  deepgramCode: string;
   isDefault?: boolean;
 }
 
@@ -25,6 +26,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'en',
     whisperLanguage: 'english',
     translateCode: 'en',
+    deepgramCode: 'en-US',
     isDefault: true,
   },
   {
@@ -36,6 +38,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'es',
     whisperLanguage: 'spanish',
     translateCode: 'es',
+    deepgramCode: 'es',
   },
   {
     code: 'zh',
@@ -46,6 +49,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'zh',
     whisperLanguage: 'chinese',
     translateCode: 'zh-CN',
+    deepgramCode: 'zh-CN',
   },
   {
     code: 'it',
@@ -56,6 +60,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'it',
     whisperLanguage: 'italian',
     translateCode: 'it',
+    deepgramCode: 'it',
   },
   {
     code: 'de',
@@ -66,6 +71,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'de',
     whisperLanguage: 'german',
     translateCode: 'de',
+    deepgramCode: 'de',
   },
   {
     code: 'ja',
@@ -76,6 +82,7 @@ export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = [
     iso6391: 'ja',
     whisperLanguage: 'japanese',
     translateCode: 'ja',
+    deepgramCode: 'ja',
   },
 ] as const;
 

@@ -4,8 +4,10 @@ import {
   transcribeAndTranslateWithGroq,
   transcribeAndTranslateWithOpenAI,
 } from '../shared/cloud-providers';
+import { DeepgramLiveSession } from '../shared/deepgram-stream';
 import { cleanWhisperText } from '../shared/hallucination-filter';
 import { getLanguageByCode } from '../shared/languages';
+import { deduplicateOverlap } from '../shared/text-deduper';
 import { PtBrTranslator } from '../shared/translator';
 import type {
   ApiKeys,
@@ -28,8 +30,11 @@ interface PendingRequest {
 }
 
 const MAX_LOCAL_QUEUE_SIZE = 1;
-const MAX_CLOUD_IN_FLIGHT = 3;
+const MAX_CLOUD_IN_FLIGHT = 2;
 const CLOUD_TIMEOUT_MS = 8000;
+const RATE_LIMIT_COOLDOWN_MS = 2500;
+const DEEPGRAM_INTERIM_FAST_MS = 120;
+const DEEPGRAM_INTERIM_STANDARD_MS = 380;
 
 const translator = new PtBrTranslator();
 const chunker = new AudioChunker({ sampleRate: 16000 });
@@ -43,12 +48,18 @@ let preloadReject: ((err: Error) => void) | null = null;
 
 let activeTabId: number | null = null;
 let activeSettings: ExtensionSettings | null = null;
-let activeApiKeys: ApiKeys = { groqApiKey: '', geminiApiKey: '', openaiApiKey: '' };
+let activeApiKeys: ApiKeys = {
+  deepgramApiKey: '',
+  groqApiKey: '',
+  geminiApiKey: '',
+  openaiApiKey: '',
+};
 
 let mediaStream: MediaStream | null = null;
 let audioContext: AudioContext | null = null;
 let workletNode: AudioWorkletNode | null = null;
 let keepalivePort: chrome.runtime.Port | null = null;
+let deepgramSession: DeepgramLiveSession | null = null;
 
 let isCapturing = false;
 let isProcessingQueue = false;
@@ -59,6 +70,11 @@ let recentOriginalContext: string[] = [];
 let sequenceCounter = 0;
 let latestDisplayedSeq = 0;
 let latestFinalSeq = 0;
+let lastFinalPtBr = '';
+let lastFinalOriginal = '';
+let rateLimitUntilMs = 0;
+let dgUtteranceId = 0;
+let dgLastInterimTranslateAt = 0;
 
 function sendStatus(
   phase: SessionPhase,
@@ -300,11 +316,16 @@ async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise
             if (!isCapturing || chunkSeq < latestDisplayedSeq || chunkSeq < latestFinalSeq) {
               return;
             }
+            const dedupPt = deduplicateOverlap(lastFinalPtBr, partial.ptBr).trim();
+            if (!dedupPt) return;
+            const dedupOrig = partial.original
+              ? deduplicateOverlap(lastFinalOriginal, partial.original).trim()
+              : '';
             latestDisplayedSeq = chunkSeq;
             sendSubtitle({
               id: entryId,
-              original: partial.original,
-              ptBr: partial.ptBr,
+              original: dedupOrig,
+              ptBr: dedupPt,
               sourceLanguage: sourceLang,
               timestampMs: Date.now(),
               durationMs: chunk.durationMs,
@@ -316,7 +337,7 @@ async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise
       );
       original = result.original;
       ptBr = result.ptBr;
-    } else {
+    } else if (settings.engine === 'openai') {
       const result = await transcribeAndTranslateWithOpenAI(
         chunk.samples,
         sourceLang,
@@ -341,6 +362,9 @@ async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise
     return;
   }
 
+  ptBr = deduplicateOverlap(lastFinalPtBr, ptBr).trim();
+  original = original ? deduplicateOverlap(lastFinalOriginal, original).trim() : '';
+
   if (!ptBr) {
     if (cloudInFlight <= 1) {
       sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
@@ -348,7 +372,9 @@ async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise
     return;
   }
 
+  lastFinalPtBr = ptBr;
   if (original) {
+    lastFinalOriginal = original;
     recentOriginalContext.push(original);
     if (recentOriginalContext.length > 4) {
       recentOriginalContext = recentOriginalContext.slice(-4);
@@ -381,6 +407,7 @@ async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise
 }
 
 function dispatchCloudChunk(chunk: EmittedAudioChunk): void {
+  if (Date.now() < rateLimitUntilMs) return;
   const chunkSeq = ++sequenceCounter;
   cloudInFlight++;
   void processChunk(chunk, chunkSeq)
@@ -388,6 +415,12 @@ function dispatchCloudChunk(chunk: EmittedAudioChunk): void {
       if (!isCapturing) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('429') || message.includes('RESOURCE_EXHAUSTED')) {
+        rateLimitUntilMs = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+        chunkQueue = [];
+        sendStatus('listening', 'Aguardando limite da API (2s)...', null, null);
+        return;
+      }
       if (message.includes('Tempo limite')) {
         sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
         return;
@@ -396,7 +429,13 @@ function dispatchCloudChunk(chunk: EmittedAudioChunk): void {
     })
     .finally(() => {
       cloudInFlight = Math.max(0, cloudInFlight - 1);
-      if (isCapturing && activeSettings?.engine !== 'local' && chunkQueue.length > 0) {
+      if (
+        isCapturing &&
+        activeSettings?.engine !== 'local' &&
+        activeSettings?.engine !== 'deepgram' &&
+        Date.now() >= rateLimitUntilMs &&
+        chunkQueue.length > 0
+      ) {
         const next = chunkQueue.shift()!;
         dispatchCloudChunk(next);
       }
@@ -425,6 +464,7 @@ async function drainLocalQueue(): Promise<void> {
 
 function enqueueChunk(chunk: EmittedAudioChunk): void {
   if (!isCapturing || !activeSettings) return;
+  if (activeSettings.engine === 'deepgram') return;
 
   if (activeSettings.engine === 'local') {
     // Local mode stays sequential; keep only the freshest pending chunk
@@ -436,7 +476,11 @@ function enqueueChunk(chunk: EmittedAudioChunk): void {
     return;
   }
 
-  // Cloud mode: run up to MAX_CLOUD_IN_FLIGHT chunks concurrently for near-zero latency
+  if (Date.now() < rateLimitUntilMs) {
+    return;
+  }
+
+  // Cloud mode: run up to MAX_CLOUD_IN_FLIGHT chunks concurrently with pacing
   if (cloudInFlight < MAX_CLOUD_IN_FLIGHT) {
     dispatchCloudChunk(chunk);
     return;
@@ -446,8 +490,142 @@ function enqueueChunk(chunk: EmittedAudioChunk): void {
   chunkQueue = [chunk];
 }
 
+function closeDeepgramSession(): void {
+  if (deepgramSession) {
+    deepgramSession.close();
+    deepgramSession = null;
+  }
+  dgLastInterimTranslateAt = 0;
+}
+
+async function handleDeepgramTranscript(text: string, isFinal: boolean): Promise<void> {
+  if (!isCapturing || !activeSettings || activeSettings.engine !== 'deepgram' || activeTabId === null) {
+    return;
+  }
+  const cleaned = cleanWhisperText(text).trim();
+  if (!cleaned) return;
+
+  const sourceLang = activeSettings.sourceLanguage;
+
+  if (!isFinal) {
+    if (cleaned.length < 4) return;
+    const now = Date.now();
+    if (now - dgLastInterimTranslateAt < DEEPGRAM_INTERIM_FAST_MS) return;
+
+    const availability = await translator.getChromeAvailability(sourceLang);
+    const minIntervalMs =
+      availability === 'available' ? DEEPGRAM_INTERIM_FAST_MS : DEEPGRAM_INTERIM_STANDARD_MS;
+    if (Date.now() - dgLastInterimTranslateAt < minIntervalMs) return;
+
+    const currentUtteranceId = dgUtteranceId;
+    dgLastInterimTranslateAt = Date.now();
+
+    try {
+      const translated = await translator.translate(cleaned, sourceLang);
+      if (
+        !isCapturing ||
+        activeSettings?.engine !== 'deepgram' ||
+        currentUtteranceId !== dgUtteranceId
+      ) {
+        return;
+      }
+      const dedupPt = deduplicateOverlap(lastFinalPtBr, translated.text).trim();
+      if (!dedupPt) return;
+      const dedupOrig = deduplicateOverlap(lastFinalOriginal, cleaned).trim();
+
+      sendSubtitle({
+        id: `dg-${currentUtteranceId}`,
+        original: dedupOrig,
+        ptBr: dedupPt,
+        sourceLanguage: sourceLang,
+        timestampMs: Date.now(),
+        durationMs: 2500,
+        source: 'audio',
+        isPartial: true,
+      });
+    } catch {
+      // Ignore transient interim translation failures while live stream continues
+    }
+    return;
+  }
+
+  const finalId = `dg-${dgUtteranceId}`;
+  dgUtteranceId++;
+  dgLastInterimTranslateAt = 0;
+  const finalSeq = ++sequenceCounter;
+
+  try {
+    const translated = await translator.translate(cleaned, sourceLang);
+    if (
+      !isCapturing ||
+      activeSettings?.engine !== 'deepgram' ||
+      finalSeq < latestFinalSeq
+    ) {
+      return;
+    }
+
+    const dedupPt = deduplicateOverlap(lastFinalPtBr, translated.text).trim();
+    if (!dedupPt) return;
+    const dedupOrig = deduplicateOverlap(lastFinalOriginal, cleaned).trim();
+
+    lastFinalPtBr = dedupPt;
+    if (dedupOrig) {
+      lastFinalOriginal = dedupOrig;
+      recentOriginalContext.push(dedupOrig);
+      if (recentOriginalContext.length > 4) {
+        recentOriginalContext = recentOriginalContext.slice(-4);
+      }
+    }
+
+    latestFinalSeq = finalSeq;
+    latestDisplayedSeq = Math.max(latestDisplayedSeq, finalSeq);
+
+    sendSubtitle({
+      id: finalId,
+      original: dedupOrig,
+      ptBr: dedupPt,
+      sourceLanguage: sourceLang,
+      timestampMs: Date.now(),
+      durationMs: 3000,
+      source: 'audio',
+      isPartial: false,
+    });
+    sendStatus('listening', 'Streaming ao vivo ativo (Deepgram Nova-3)', null, null);
+  } catch (err) {
+    if (!isCapturing) return;
+    const message = err instanceof Error ? err.message : String(err);
+    sendStatus('listening', `Erro temporário na tradução: ${message}`, null, null);
+  }
+}
+
+function openDeepgramSession(settings: ExtensionSettings, apiKeys: ApiKeys): void {
+  closeDeepgramSession();
+  deepgramSession = new DeepgramLiveSession({
+    apiKey: apiKeys.deepgramApiKey,
+    sourceLanguage: settings.sourceLanguage,
+    onTranscript: ({ text, isFinal }) => {
+      void handleDeepgramTranscript(text, isFinal);
+    },
+    onStatus: (message) => {
+      if (isCapturing && activeSettings?.engine === 'deepgram') {
+        sendStatus('listening', message, null, null);
+      }
+    },
+    onError: (message, fatal) => {
+      if (!isCapturing || activeSettings?.engine !== 'deepgram') return;
+      if (fatal) {
+        sendStatus('error', 'Falha no streaming Deepgram', null, message);
+      } else {
+        sendStatus('listening', message, null, null);
+      }
+    },
+  });
+  deepgramSession.connect();
+}
+
 async function stopCapture(notifyIdle = true): Promise<void> {
   isCapturing = false;
+  closeDeepgramSession();
   chunkQueue = [];
   chunker.reset();
   for (const ctrl of activeAbortControllers) {
@@ -461,6 +639,11 @@ async function stopCapture(notifyIdle = true): Promise<void> {
   cloudInFlight = 0;
   latestDisplayedSeq = 0;
   latestFinalSeq = 0;
+  lastFinalPtBr = '';
+  lastFinalOriginal = '';
+  rateLimitUntilMs = 0;
+  dgUtteranceId = 0;
+  dgLastInterimTranslateAt = 0;
 
   if (workletNode) {
     try {
@@ -513,6 +696,11 @@ async function startCapture(
   activeApiKeys = apiKeys;
   recentOriginalContext = [];
   chunkQueue = [];
+  lastFinalPtBr = '';
+  lastFinalOriginal = '';
+  rateLimitUntilMs = 0;
+  dgUtteranceId = 0;
+  dgLastInterimTranslateAt = 0;
   chunker.reset();
   chunker.updateConfig({
     vadThreshold: settings.audio.vadThreshold,
@@ -556,6 +744,10 @@ async function startCapture(
     processor.port.onmessage = (event: MessageEvent<{ samples: Float32Array; rms: number }>) => {
       if (!isCapturing) return;
       const { samples, rms } = event.data;
+      if (activeSettings?.engine === 'deepgram') {
+        deepgramSession?.sendAudio(samples);
+        return;
+      }
       const emitted = chunker.push(samples, rms);
       for (const chunk of emitted) {
         enqueueChunk(chunk);
@@ -590,6 +782,8 @@ async function startCapture(
           workerBackendLabel,
         );
       }
+    } else if (settings.engine === 'deepgram') {
+      openDeepgramSession(settings, apiKeys);
     } else {
       sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
     }
@@ -618,8 +812,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
   }
 
   if (message.type === 'OFFSCREEN_UPDATE_CONFIG') {
+    const prevEngine = activeSettings?.engine;
+    const prevSourceLang = activeSettings?.sourceLanguage;
+    const prevDeepgramKey = activeApiKeys.deepgramApiKey;
     const prevModel = activeSettings?.localModel;
     const prevWebGpu = activeSettings?.preferWebGpu;
+
     activeSettings = message.settings;
     activeApiKeys = message.apiKeys;
     chunker.updateConfig({
@@ -627,6 +825,25 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
       silenceDurationMs: message.settings.audio.silenceDurationMs,
       maxChunkDurationMs: message.settings.audio.maxChunkDurationMs,
     });
+
+    if (isCapturing) {
+      if (message.settings.engine === 'deepgram') {
+        if (
+          prevEngine !== 'deepgram' ||
+          prevSourceLang !== message.settings.sourceLanguage ||
+          prevDeepgramKey !== message.apiKeys.deepgramApiKey
+        ) {
+          chunker.reset();
+          chunkQueue = [];
+          dgUtteranceId++;
+          dgLastInterimTranslateAt = 0;
+          openDeepgramSession(message.settings, message.apiKeys);
+        }
+      } else if (prevEngine === 'deepgram') {
+        closeDeepgramSession();
+        chunker.reset();
+      }
+    }
 
     if (
       message.settings.engine === 'local' &&

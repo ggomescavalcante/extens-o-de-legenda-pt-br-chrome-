@@ -12,7 +12,7 @@ export interface AudioChunkerOptions {
 export interface EmittedAudioChunk {
   samples: Float32Array;
   durationMs: number;
-  reason: 'silence' | 'max-duration' | 'flush';
+  reason: 'silence' | 'dip' | 'max-duration' | 'flush';
 }
 
 export class AudioChunker {
@@ -27,6 +27,7 @@ export class AudioChunker {
 
   private noiseFloor = 0;
   private hasNoiseFloor = false;
+  private speechRmsAvg = 0;
 
   private preRoll: Float32Array[] = [];
   private preRollLength = 0;
@@ -39,11 +40,11 @@ export class AudioChunker {
   constructor(options: AudioChunkerOptions = {}) {
     this.sampleRate = options.sampleRate ?? 16000;
     this.vadThreshold = options.vadThreshold ?? 0.012;
-    this.silenceDurationMs = options.silenceDurationMs ?? 260;
+    this.silenceDurationMs = options.silenceDurationMs ?? 320;
     this.minSpeechMs = options.minSpeechMs ?? 450;
-    this.maxChunkDurationMs = options.maxChunkDurationMs ?? 1800;
-    this.preRollMaxSamples = Math.round((this.sampleRate * (options.preRollMs ?? 160)) / 1000);
-    this.overlapSamples = Math.round((this.sampleRate * (options.overlapMs ?? 150)) / 1000);
+    this.maxChunkDurationMs = options.maxChunkDurationMs ?? 3000;
+    this.preRollMaxSamples = Math.round((this.sampleRate * (options.preRollMs ?? 180)) / 1000);
+    this.overlapSamples = Math.round((this.sampleRate * (options.overlapMs ?? 220)) / 1000);
     this.adaptiveNoiseFloor = options.adaptiveNoiseFloor ?? true;
   }
 
@@ -68,7 +69,6 @@ export class AudioChunker {
     const effectiveThreshold = this.getEffectiveThreshold();
     const isVoice = energy >= effectiveThreshold;
 
-    // Update noise floor gently only when energy looks like background noise / pause
     if (this.adaptiveNoiseFloor) {
       this.updateNoiseFloor(energy, isVoice);
     }
@@ -79,7 +79,7 @@ export class AudioChunker {
       if (isVoice) {
         this.inSpeech = true;
         this.trailingSilenceSamples = 0;
-        // Include pre-roll so the start of the utterance is not clipped
+        this.speechRmsAvg = energy;
         if (this.preRollLength > 0) {
           this.activeSegments = [...this.preRoll];
           this.activeLength = this.preRollLength;
@@ -93,47 +93,25 @@ export class AudioChunker {
       return emitted;
     }
 
-    // Currently accumulating an utterance
-    this.appendActive(samples);
-
+    // Track running average of vocal energy so Smart Dip Splitting spots micro-pauses
     if (isVoice) {
       this.trailingSilenceSamples = 0;
+      this.speechRmsAvg =
+        this.speechRmsAvg > 0 ? this.speechRmsAvg * 0.85 + energy * 0.15 : energy;
     } else {
       this.trailingSilenceSamples += samples.length;
     }
 
+    this.appendActive(samples);
+
     const silenceMs = (this.trailingSilenceSamples / this.sampleRate) * 1000;
     const activeMs = (this.activeLength / this.sampleRate) * 1000;
+    const softMaxMs =
+      this.maxChunkDurationMs >= 1600
+        ? Math.round(this.maxChunkDurationMs * 0.78)
+        : this.maxChunkDurationMs;
 
-    if (activeMs >= this.maxChunkDurationMs) {
-      const merged = mergeSegments(this.activeSegments, this.activeLength);
-      emitted.push({
-        samples: merged,
-        durationMs: Math.round((merged.length / this.sampleRate) * 1000),
-        reason: 'max-duration',
-      });
-
-      // Keep small overlap so words split on max-duration boundary stay intelligible
-      if (this.overlapSamples > 0 && merged.length > this.overlapSamples) {
-        const tail = merged.slice(merged.length - this.overlapSamples);
-        this.activeSegments = [tail];
-        this.activeLength = tail.length;
-      } else {
-        this.activeSegments = [];
-        this.activeLength = 0;
-      }
-      this.trailingSilenceSamples = 0;
-      this.inSpeech = isVoice;
-      if (!isVoice) {
-        // Carry tail into preRoll instead of keeping speech open on pure silence
-        this.preRoll = this.activeSegments;
-        this.preRollLength = this.activeLength;
-        this.activeSegments = [];
-        this.activeLength = 0;
-      }
-      return emitted;
-    }
-
+    // 1. Natural silence pause closes the phrase cleanly
     if (silenceMs >= this.silenceDurationMs) {
       if (activeMs >= this.minSpeechMs) {
         const merged = mergeSegments(this.activeSegments, this.activeLength);
@@ -146,8 +124,38 @@ export class AudioChunker {
       this.activeSegments = [];
       this.activeLength = 0;
       this.trailingSilenceSamples = 0;
+      this.speechRmsAvg = 0;
       this.inSpeech = false;
       this.appendPreRoll(samples);
+      return emitted;
+    }
+
+    // 2. Smart Dip Splitting: between softMax and hardMax, cut on a micro-pause/energy dip
+    //    between words instead of slicing straight through a syllable.
+    const isDip = !isVoice || (this.speechRmsAvg > 0 && energy < this.speechRmsAvg * 0.55);
+    if (activeMs >= softMaxMs && activeMs < this.maxChunkDurationMs && isDip) {
+      const merged = mergeSegments(this.activeSegments, this.activeLength);
+      emitted.push({
+        samples: merged,
+        durationMs: Math.round((merged.length / this.sampleRate) * 1000),
+        reason: 'dip',
+      });
+
+      const dipOverlapSamples = isVoice ? Math.min(this.overlapSamples, Math.round(this.sampleRate * 0.12)) : 0;
+      this.carryTail(merged, dipOverlapSamples, isVoice);
+      return emitted;
+    }
+
+    // 3. Hard ceiling fallback if speech never dips
+    if (activeMs >= this.maxChunkDurationMs) {
+      const merged = mergeSegments(this.activeSegments, this.activeLength);
+      emitted.push({
+        samples: merged,
+        durationMs: Math.round((merged.length / this.sampleRate) * 1000),
+        reason: 'max-duration',
+      });
+      this.carryTail(merged, this.overlapSamples, isVoice);
+      return emitted;
     }
 
     return emitted;
@@ -179,8 +187,29 @@ export class AudioChunker {
     this.activeLength = 0;
     this.inSpeech = false;
     this.trailingSilenceSamples = 0;
+    this.speechRmsAvg = 0;
     this.noiseFloor = 0;
     this.hasNoiseFloor = false;
+  }
+
+  private carryTail(merged: Float32Array, overlapCount: number, isVoice: boolean): void {
+    if (overlapCount > 0 && merged.length > overlapCount) {
+      const tail = merged.slice(merged.length - overlapCount);
+      this.activeSegments = [tail];
+      this.activeLength = tail.length;
+    } else {
+      this.activeSegments = [];
+      this.activeLength = 0;
+    }
+    this.trailingSilenceSamples = 0;
+    this.inSpeech = isVoice;
+    if (!isVoice) {
+      this.speechRmsAvg = 0;
+      this.preRoll = this.activeSegments;
+      this.preRollLength = this.activeLength;
+      this.activeSegments = [];
+      this.activeLength = 0;
+    }
   }
 
   private getEffectiveThreshold(): number {
@@ -194,7 +223,6 @@ export class AudioChunker {
 
   private updateNoiseFloor(energy: number, isVoice: boolean): void {
     if (!this.hasNoiseFloor) {
-      // Seed only from low/non-speech frames so opening speech doesn't spike floor
       if (energy <= this.vadThreshold * 2.5) {
         this.noiseFloor = energy;
         this.hasNoiseFloor = true;
@@ -206,7 +234,6 @@ export class AudioChunker {
       const alpha = energy < this.noiseFloor ? 0.15 : 0.04;
       this.noiseFloor = this.noiseFloor * (1 - alpha) + energy * alpha;
     } else if (energy > this.vadThreshold && energy <= this.vadThreshold * 2.5) {
-      // Allow very slow upward drift on steady background music beds
       this.noiseFloor = this.noiseFloor * 0.992 + energy * 0.008;
     }
   }

@@ -24,15 +24,17 @@ Ideal para assistir a cursos, palestras, Vimeo, plataformas de streaming e playe
 ## Recursos Principais
 
 - **Funciona sem legendas do site:** captura o áudio diretamente via `chrome.tabCapture` + Offscreen Document + `AudioWorklet` (downsampling contínuo para 16 kHz mono sem silenciar o áudio do vídeo para você).
-- **Modo Tempo Real (baixa latência):**
-  - Blocos curtos de até **1,8s**, pausa de **260ms** e **AudioWorklet de 50ms** com **piso de ruído adaptativo** (melhor em vídeos com música de fundo).
+- **Modo Tempo Real v1.2.0 (sem frases cortadas e sem repetições):**
+  - **Legendas rolantes de 2 linhas:** a frase anterior permanece visível acima (mais suave) enquanto a nova frase é traduzida abaixo.
+  - **Smart Dip Splitting & Deduplicação:** blocos de até **3,0s** com pausa de **320ms** que preferem cortar em quedas naturais de energia entre palavras (a partir de 78% do bloco), além de filtro automático contra palavras repetidas na emenda e controle de taxa HTTP 429 (cooldown de 2,5s e até **2 chamadas simultâneas**).
+  - **Deepgram Nova-3 WebSocket (~300ms):** streaming contínuo de áudio em tempo real nos 6 idiomas sem cortar frases (créditos grátis em `console.deepgram.com`).
   - **Streaming SSE no Gemini** (`thinkingLevel: MINIMAL`) exibindo a tradução em PT-BR progressivamente antes do fim da frase.
-  - **Pipeline paralelo na nuvem** (até 3 trechos simultâneos com descarte automático de respostas atrasadas fora de ordem).
-  - **Whisper local com greedy decoding** (`num_beams: 1`, `max_new_tokens: 64`); para menor atraso em CPU sem GPU, escolha **Whisper Tiny** ou **Groq/Gemini**.
+  - **AudioWorklet de 50ms** com **piso de ruído adaptativo** (melhor em vídeos com música de fundo) e **Whisper local com greedy decoding** (`num_beams: 1`, `max_new_tokens: 64`).
 - **Arquitetura Híbrida de IA:**
   - **Modo Local Gratuito (padrão, sem API key):** Whisper multilíngue ONNX (`onnx-community/whisper-base` ou `whisper-tiny`) rodando em Web Worker via `@huggingface/transformers` (WebGPU com fallback automático para WASM local empacotado em `dist/ort/`).
   - **Tradução em 3 níveis:** Chrome Built-in `Translator` API (on-device quando já baixada) → fallback Google Translate HTTPS → fallback MyMemory, com cache LRU.
   - **Modo Nuvem Opcional (suas chaves salvas só em `chrome.storage.local`):**
+    - **Deepgram Nova-3** (WebSocket contínuo `wss://api.deepgram.com/v1/listen` + tradução PT-BR com throttle adaptativo)
     - **Groq** (`whisper-large-v3-turbo` + `llama-3.1-8b-instant`)
     - **Google Gemini** (`gemini-3.5-flash-lite` multimodal via streaming SSE em 1 chamada, com fallback automático para `gemini-helium` / `gemini-3.8-flash`)
     - **OpenAI** (`whisper-1` + `gpt-4o-mini`)
@@ -49,6 +51,7 @@ Ideal para assistir a cursos, palestras, Vimeo, plataformas de streaming e playe
 
 | Motor | Custo / Chave | Privacidade | Velocidade |
 | --- | --- | --- | --- |
+| **Deepgram Nova-3** | Sua chave Deepgram (créditos grátis) | Enviado via WebSocket à Deepgram | **~300ms (Tempo Real contínuo)** |
 | **Local (Whisper ONNX)** | Grátis, sem chave | Áudio nunca sai do navegador | Boa (muito rápida com WebGPU) |
 | **Groq Cloud** | Sua chave Groq | Enviado à API Groq | Ultrarrápida |
 | **Google Gemini Flash** | Sua chave Gemini | Enviado à API Google | Rápida (1 chamada STT + PT-BR) |
