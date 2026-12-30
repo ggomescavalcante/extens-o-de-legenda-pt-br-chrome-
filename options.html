@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Configurações — Legenda PT-BR</title>
+    <link rel="stylesheet" href="/src/options/options.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <header class="topbar">
+        <div class="brand">
+          <img src="/icons/icon48.png" alt="Logo Legenda PT-BR" class="logo" />
+          <div>
+            <h1>Configurações — Legenda PT-BR</h1>
+            <p>Reconhecimento dos 6 idiomas mais usados (Inglês EUA por padrão) sempre legendados para Português Brasileiro.</p>
+          </div>
+        </div>
+        <div class="save-indicator" id="save-toast">Configurações salvas</div>
+      </header>
+
+      <main class="sections">
+        <section class="card">
+          <div class="card-head">
+            <h2>1. Motor de IA &amp; Reconhecimento de Voz</h2>
+            <p>Use o modo 100% local gratuito no navegador ou conecte sua chave de API para latência mínima e maior precisão.</p>
+          </div>
+
+          <div class="engine-grid" id="engine-cards">
+            <label class="engine-option" data-engine="local">
+              <input type="radio" name="engine" value="local" />
+              <div class="engine-option-top">
+                <span class="engine-name">Local no Navegador</span>
+                <span class="chip chip-free">Grátis</span>
+              </div>
+              <p class="engine-desc">Whisper ONNX rodando via WebGPU/WASM + tradução local do Chrome (com fallback HTTPS). Sem chave de API.</p>
+            </label>
+
+            <label class="engine-option" data-engine="groq">
+              <input type="radio" name="engine" value="groq" />
+              <div class="engine-option-top">
+                <span class="engine-name">Groq Cloud</span>
+                <span class="chip chip-fast">Ultrarrápido</span>
+              </div>
+              <p class="engine-desc">Usa <code>whisper-large-v3-turbo</code> + <code>llama-3.1-8b-instant</code> para legendas quase instantâneas.</p>
+            </label>
+
+            <label class="engine-option" data-engine="gemini">
+              <input type="radio" name="engine" value="gemini" />
+              <div class="engine-option-top">
+                <span class="engine-name">Google Gemini</span>
+                <span class="chip chip-smart">Multimodal</span>
+              </div>
+              <p class="engine-desc">Usa <code>gemini-2.5-flash</code> em uma única chamada (transcreve áudio e traduz para PT-BR com contexto).</p>
+            </label>
+
+            <label class="engine-option" data-engine="openai">
+              <input type="radio" name="engine" value="openai" />
+              <div class="engine-option-top">
+                <span class="engine-name">OpenAI</span>
+                <span class="chip chip-pro">Alta precisão</span>
+              </div>
+              <p class="engine-desc">Usa <code>whisper-1</code> + <code>gpt-4o-mini</code> para transcrição e tradução natural.</p>
+            </label>
+          </div>
+
+          <div class="subpanel">
+            <h3>Opções do Modo Local (Whisper ONNX)</h3>
+            <div class="field-row">
+              <div class="field">
+                <label for="local-model">Modelo Whisper multilíngue</label>
+                <select id="local-model">
+                  <option value="onnx-community/whisper-base">Whisper Base — Recomendado (~77 MB WASM / ~206 MB WebGPU)</option>
+                  <option value="onnx-community/whisper-tiny">Whisper Tiny — Mais leve e rápido (~40 MB)</option>
+                </select>
+              </div>
+              <label class="checkbox-field">
+                <input type="checkbox" id="prefer-webgpu" />
+                <span>Usar aceleração WebGPU (fallback automático para WASM CPU)</span>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button id="preload-model-btn" class="btn btn-primary" type="button">
+                Pré-baixar modelo local agora
+              </button>
+              <button id="warmup-chrome-btn" class="btn btn-secondary" type="button">
+                Baixar pacotes de tradução nativos do Chrome (6 idiomas)
+              </button>
+            </div>
+
+            <div id="local-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-meta">
+                <span id="local-progress-label">Aguardando...</span>
+                <span id="local-progress-pct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="local-progress-bar" class="progress-bar" style="width: 0%"></div>
+              </div>
+            </div>
+            <div id="local-status" class="helper-text"></div>
+            <div id="translator-status" class="helper-text"></div>
+          </div>
+
+          <div class="subpanel">
+            <h3>Chaves de API (salvas somente neste dispositivo)</h3>
+            <p class="helper-text">As chaves ficam armazenadas exclusivamente em <code>chrome.storage.local</code> e nunca são sincronizadas ou enviadas para terceiros além do provedor escolhido.</p>
+
+            <div class="api-list">
+              <div class="api-row">
+                <label for="groq-key">Chave Groq API</label>
+                <div class="api-input-group">
+                  <input type="password" id="groq-key" placeholder="gsk_..." autocomplete="off" />
+                  <button type="button" class="btn-icon" data-toggle-pass="groq-key">Mostrar</button>
+                  <button type="button" class="btn btn-secondary" data-test-provider="groq">Testar chave</button>
+                </div>
+                <div class="key-feedback" id="groq-feedback"></div>
+              </div>
+
+              <div class="api-row">
+                <label for="gemini-key">Chave Google Gemini API</label>
+                <div class="api-input-group">
+                  <input type="password" id="gemini-key" placeholder="AIza..." autocomplete="off" />
+                  <button type="button" class="btn-icon" data-toggle-pass="gemini-key">Mostrar</button>
+                  <button type="button" class="btn btn-secondary" data-test-provider="gemini">Testar chave</button>
+                </div>
+                <div class="key-feedback" id="gemini-feedback"></div>
+              </div>
+
+              <div class="api-row">
+                <label for="openai-key">Chave OpenAI API</label>
+                <div class="api-input-group">
+                  <input type="password" id="openai-key" placeholder="sk-..." autocomplete="off" />
+                  <button type="button" class="btn-icon" data-toggle-pass="openai-key">Mostrar</button>
+                  <button type="button" class="btn btn-secondary" data-test-provider="openai">Testar chave</button>
+                </div>
+                <div class="key-feedback" id="openai-feedback"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>2. Aparência das Legendas (Preview ao Vivo)</h2>
+            <p>Ajuste o visual sobre o vídeo. As alterações refletem imediatamente nas abas abertas.</p>
+          </div>
+
+          <div class="preview-stage">
+            <div class="preview-label">Pré-visualização do player de vídeo</div>
+            <div id="preview-box" class="preview-box">
+              <div id="preview-original" class="preview-original">
+                <span class="preview-badge">EN-US</span>
+                <span>This extension translates any video straight to Brazilian Portuguese.</span>
+              </div>
+              <div id="preview-ptbr" class="preview-ptbr">
+                Esta extensão traduz qualquer vídeo direto para Português Brasileiro.
+              </div>
+            </div>
+          </div>
+
+          <div class="controls-grid">
+            <label class="checkbox-field span-2">
+              <input type="checkbox" id="opt-bilingual" />
+              <span>Modo Bilíngue (exibir frase original acima da tradução em PT-BR)</span>
+            </label>
+
+            <div class="field">
+              <label for="opt-font-size">Tamanho da fonte: <strong id="val-font-size">22px</strong></label>
+              <input type="range" id="opt-font-size" min="14" max="42" step="1" />
+            </div>
+
+            <div class="field">
+              <label for="opt-bg-opacity">Opacidade do fundo: <strong id="val-bg-opacity">78%</strong></label>
+              <input type="range" id="opt-bg-opacity" min="0" max="100" step="2" />
+            </div>
+
+            <div class="field">
+              <label for="opt-text-color">Cor do texto PT-BR</label>
+              <input type="color" id="opt-text-color" />
+            </div>
+
+            <div class="field">
+              <label for="opt-orig-color">Cor do idioma original</label>
+              <input type="color" id="opt-orig-color" />
+            </div>
+
+            <div class="field">
+              <label for="opt-bottom-offset">Distância da borda inferior: <strong id="val-bottom-offset">56px</strong></label>
+              <input type="range" id="opt-bottom-offset" min="12" max="240" step="2" />
+            </div>
+
+            <div class="field">
+              <label for="opt-auto-hide">Ocultar no silêncio após: <strong id="val-auto-hide">6s</strong></label>
+              <input type="range" id="opt-auto-hide" min="0" max="20" step="1" />
+              <span class="helper-text">0s = manter sempre visível</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>3. Idioma Padrão, Áudio e Comportamento</h2>
+            <p>Configure sensibilidade de detecção de voz e o uso opcional de legendas nativas do player.</p>
+          </div>
+
+          <div class="controls-grid">
+            <div class="field">
+              <label for="opt-source-lang">Idioma padrão do vídeo</label>
+              <select id="opt-source-lang"></select>
+            </div>
+
+            <div class="field">
+              <label for="opt-vad">Sensibilidade de voz (VAD): <strong id="val-vad">0.012</strong></label>
+              <input type="range" id="opt-vad" min="0.002" max="0.05" step="0.002" />
+              <span class="helper-text">Menor = capta vozes baixas; maior = ignora música/ruído de fundo.</span>
+            </div>
+
+            <div class="field">
+              <label for="opt-silence">Pausa para fechar frase: <strong id="val-silence">550ms</strong></label>
+              <input type="range" id="opt-silence" min="300" max="1500" step="50" />
+            </div>
+
+            <div class="field">
+              <label for="opt-max-chunk">Duração máxima do bloco: <strong id="val-max-chunk">5.0s</strong></label>
+              <input type="range" id="opt-max-chunk" min="2500" max="12000" step="500" />
+            </div>
+
+            <label class="checkbox-field span-2">
+              <input type="checkbox" id="opt-native-tracks" />
+              <span>Aproveitar legendas nativas do vídeo (<code>&lt;track&gt;</code>) quando o site fornecer</span>
+            </label>
+          </div>
+
+          <div class="footer-actions">
+            <button id="reset-defaults-btn" type="button" class="btn btn-danger-outline">
+              Restaurar padrões (Inglês EUA)
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/src/options/options.ts"></script>
+  </body>
+</html>

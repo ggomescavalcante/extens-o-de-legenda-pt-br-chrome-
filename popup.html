@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Legenda PT-BR</title>
+    <link rel="stylesheet" href="/src/popup/popup.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <div class="brand">
+          <img src="/icons/icon32.png" alt="Logo Legenda PT-BR" class="brand-icon" />
+          <div>
+            <h1 class="brand-title">Legenda PT-BR</h1>
+            <span class="brand-sub">Vídeos fora do YouTube · sem legenda</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span id="status-badge" class="badge badge-idle">Pronto</span>
+          <button id="open-options" class="icon-btn" title="Configurações" aria-label="Abrir configurações">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <section id="tab-card" class="tab-card">
+        <div class="tab-dot"></div>
+        <div class="tab-info">
+          <div id="tab-host" class="tab-host">Detectando aba...</div>
+          <div id="tab-hint" class="tab-hint">Captura áudio direto da aba ativa</div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <button id="toggle-capture-btn" class="cta-btn">
+          <span id="cta-label">Iniciar Legendas PT-BR</span>
+          <kbd class="shortcut">Alt+L</kbd>
+        </button>
+
+        <div id="progress-wrap" class="progress-wrap hidden">
+          <div class="progress-meta">
+            <span id="progress-label">Baixando modelo de voz local...</span>
+            <span id="progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progress-bar" class="progress-bar" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div id="status-line" class="status-line"></div>
+        <div id="error-box" class="error-box hidden"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <span class="section-title">Idioma do vídeo (6 idiomas)</span>
+          <span class="target-pill">→ 🇧🇷 PT-BR fixo</span>
+        </div>
+        <div id="lang-grid" class="lang-grid"></div>
+      </section>
+
+      <section class="controls-row">
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">Modo Bilíngue</div>
+            <div class="toggle-sub">Original + PT-BR</div>
+          </div>
+          <input id="bilingual-toggle" type="checkbox" class="switch-input" />
+          <span class="switch-ui"></span>
+        </label>
+
+        <div class="engine-card">
+          <label for="engine-select" class="engine-label">Motor de IA</label>
+          <select id="engine-select" class="engine-select">
+            <option value="local">Local (Grátis)</option>
+            <option value="groq">Groq (Rápido)</option>
+            <option value="gemini">Gemini Flash</option>
+            <option value="openai">OpenAI</option>
+          </select>
+        </div>
+      </section>
+
+      <div id="key-warning" class="warning-bar hidden">
+        <span>Chave de API não configurada para este motor.</span>
+        <button id="key-warning-link" class="link-btn">Configurar</button>
+      </div>
+
+      <details id="transcript-details" class="transcript-panel">
+        <summary class="transcript-summary">
+          <span>Transcrição recente (<span id="transcript-count">0</span>)</span>
+          <span class="chevron">▾</span>
+        </summary>
+        <div class="transcript-body">
+          <div id="transcript-list" class="transcript-list">
+            <div class="empty-state">As falas legendadas nesta aba aparecerão aqui.</div>
+          </div>
+          <div class="transcript-actions">
+            <button id="download-srt" class="mini-btn" disabled>Baixar .SRT</button>
+            <button id="download-txt" class="mini-btn" disabled>Baixar .TXT</button>
+            <button id="clear-history" class="mini-btn mini-danger" disabled>Limpar</button>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <script type="module" src="/src/popup/popup.ts"></script>
+  </body>
+</html>

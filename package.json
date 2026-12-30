@@ -1,0 +1,26 @@
+{
+  "name": "legenda-pt-br-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Extensão Chrome (Manifest V3) para legendar vídeos fora do YouTube (mesmo sem legendas nativas) de 6 idiomas para Português Brasileiro.",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/generate-icons.mjs && node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify:dist": "node scripts/verify-dist.mjs",
+    "pack": "npm run build && npm run verify:dist && node scripts/pack.mjs",
+    "check": "npm run typecheck && npm run test && npm run build && npm run verify:dist"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.4.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.32",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
