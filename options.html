@@ -51,7 +51,7 @@
                 <span class="engine-name">Google Gemini</span>
                 <span class="chip chip-smart">Multimodal</span>
               </div>
-              <p class="engine-desc">Usa <code>gemini-2.5-flash</code> em uma única chamada (transcreve áudio e traduz para PT-BR com contexto).</p>
+              <p class="engine-desc">Usa <code>gemini-3.5-flash-lite</code> (com fallback automático) em uma única chamada (áudio → PT-BR com contexto).</p>
             </label>
 
             <label class="engine-option" data-engine="openai">
@@ -123,6 +123,16 @@
                   <input type="password" id="gemini-key" placeholder="AIza..." autocomplete="off" />
                   <button type="button" class="btn-icon" data-toggle-pass="gemini-key">Mostrar</button>
                   <button type="button" class="btn btn-secondary" data-test-provider="gemini">Testar chave</button>
+                </div>
+                <div class="field" style="margin-top: 6px;">
+                  <label for="gemini-model">Modelo Gemini</label>
+                  <select id="gemini-model">
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Padrão · Mais rápido · Plano grátis)</option>
+                    <option value="gemini-helium">Gemini Helium (Alta inteligência · Plano grátis)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Estável · Plano grátis)</option>
+                    <option value="gemini-3.6-flash">Gemini 3.6 Flash (Estável)</option>
+                    <option value="gemini-flash-latest">Gemini Flash Latest (Alias automático)</option>
+                  </select>
                 </div>
                 <div class="key-feedback" id="gemini-feedback"></div>
               </div>

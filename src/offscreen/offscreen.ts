@@ -268,6 +268,8 @@ async function processChunk(chunk: EmittedAudioChunk): Promise<void> {
       sourceLang,
       keys.geminiApiKey,
       recentOriginalContext,
+      fetch,
+      settings.geminiModel,
     );
     original = result.original;
     ptBr = result.ptBr;

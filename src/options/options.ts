@@ -24,6 +24,7 @@ const translatorStatus = document.getElementById('translator-status') as HTMLDiv
 
 const groqKeyInput = document.getElementById('groq-key') as HTMLInputElement;
 const geminiKeyInput = document.getElementById('gemini-key') as HTMLInputElement;
+const geminiModelSelect = document.getElementById('gemini-model') as HTMLSelectElement;
 const openaiKeyInput = document.getElementById('openai-key') as HTMLInputElement;
 
 const previewBox = document.getElementById('preview-box') as HTMLDivElement;
@@ -100,6 +101,7 @@ function renderPreview(): void {
 function applySettingsToForm(): void {
   renderEngineCards(currentSettings.engine);
   localModelSelect.value = currentSettings.localModel;
+  geminiModelSelect.value = currentSettings.geminiModel;
   preferWebGpuCheckbox.checked = currentSettings.preferWebGpu;
 
   optBilingual.checked = currentSettings.style.bilingual;
@@ -151,6 +153,9 @@ async function init(): Promise<void> {
 
   localModelSelect.addEventListener('change', () => {
     void persistSettings({ localModel: localModelSelect.value as LocalWhisperModel });
+  });
+  geminiModelSelect.addEventListener('change', () => {
+    void persistSettings({ geminiModel: geminiModelSelect.value });
   });
   preferWebGpuCheckbox.addEventListener('change', () => {
     void persistSettings({ preferWebGpu: preferWebGpuCheckbox.checked });

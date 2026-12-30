@@ -1,15 +1,22 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_GEMINI_MODEL,
+  resetGeminiModelCache,
   testCloudProviderKey,
   transcribeAndTranslateWithGemini,
   transcribeAndTranslateWithGroq,
   transcribeAndTranslateWithOpenAI,
 } from '../src/shared/cloud-providers';
+import { DEFAULT_SETTINGS, mergeSettings } from '../src/shared/storage';
 import { PtBrTranslator } from '../src/shared/translator';
 
 const SAMPLE_PCM = new Float32Array(1600);
 
 describe('cloud-providers', () => {
+  beforeEach(() => {
+    resetGeminiModelCache();
+  });
+
   it('throws clear PT-BR error when API keys are missing', async () => {
     const translator = new PtBrTranslator();
     await expect(
@@ -48,7 +55,7 @@ describe('cloud-providers', () => {
     });
   });
 
-  it('handles Gemini multimodal JSON response', async () => {
+  it('uses gemini-3.5-flash-lite by default (never gemini-2.5-flash)', async () => {
     const mockFetch = vi.fn().mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -71,6 +78,85 @@ describe('cloud-providers', () => {
       mockFetch,
     );
     expect(result).toEqual({ original: 'こんにちは', ptBr: 'Olá!' });
+    const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
+    expect(calledUrl).toContain(`models/${DEFAULT_GEMINI_MODEL}:generateContent`);
+    expect(calledUrl).not.toContain('gemini-2.5-flash');
+  });
+
+  it('auto-fails over to next Gemini model on HTTP 404 and caches the working model', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: '{"original":"Hello","ptBr":"Olá"}' }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: '{"original":"Bye","ptBr":"Tchau"}' }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const first = await transcribeAndTranslateWithGemini(
+      SAMPLE_PCM,
+      'en-US',
+      'AIza_test',
+      [],
+      mockFetch,
+    );
+    expect(first).toEqual({ original: 'Hello', ptBr: 'Olá' });
+    expect(String(mockFetch.mock.calls[0]?.[0])).toContain('models/gemini-3.5-flash-lite:generateContent');
+    expect(String(mockFetch.mock.calls[1]?.[0])).toContain('models/gemini-helium:generateContent');
+
+    const second = await transcribeAndTranslateWithGemini(
+      SAMPLE_PCM,
+      'en-US',
+      'AIza_test',
+      [],
+      mockFetch,
+    );
+    expect(second).toEqual({ original: 'Bye', ptBr: 'Tchau' });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(String(mockFetch.mock.calls[2]?.[0])).toContain('models/gemini-helium:generateContent');
+  });
+
+  it('does not trigger fallback on HTTP 401 auth errors', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('API key not valid', { status: 401 }));
+
+    await expect(
+      transcribeAndTranslateWithGemini(SAMPLE_PCM, 'en-US', 'AIza_bad', [], mockFetch),
+    ).rejects.toThrow(/401/);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('migrates legacy gemini-2.5-flash setting to gemini-3.5-flash-lite', () => {
+    expect(DEFAULT_SETTINGS.geminiModel).toBe('gemini-3.5-flash-lite');
+    const migrated = mergeSettings(DEFAULT_SETTINGS, { geminiModel: 'gemini-2.5-flash' });
+    expect(migrated.geminiModel).toBe('gemini-3.5-flash-lite');
+
+    const custom = mergeSettings(DEFAULT_SETTINGS, { geminiModel: 'gemini-3.8-flash' });
+    expect(custom.geminiModel).toBe('gemini-3.8-flash');
   });
 
   it('handles OpenAI STT + fallback translator when chat fails', async () => {
@@ -93,9 +179,21 @@ describe('cloud-providers', () => {
     expect(result).toEqual({ original: 'Hola amigo', ptBr: 'Olá amigo' });
   });
 
-  it('validates API keys via testCloudProviderKey', async () => {
+  it('validates API keys and detects recommended Gemini model via testCloudProviderKey', async () => {
     const okFetch = vi.fn().mockResolvedValueOnce(new Response('{}', { status: 200 }));
     expect(await testCloudProviderKey('groq', 'gsk_ok', okFetch)).toMatchObject({ ok: true });
+
+    const geminiOkFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          models: [{ name: 'models/gemini-3.8-flash' }, { name: 'models/gemini-3.5-flash-lite' }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const geminiResult = await testCloudProviderKey('gemini', 'AIza_ok', geminiOkFetch);
+    expect(geminiResult.ok).toBe(true);
+    expect(geminiResult.message).toContain('gemini-3.5-flash-lite');
 
     const badFetch = vi.fn().mockResolvedValueOnce(new Response('unauth', { status: 401 }));
     expect(await testCloudProviderKey('openai', 'sk_bad', badFetch)).toMatchObject({ ok: false });

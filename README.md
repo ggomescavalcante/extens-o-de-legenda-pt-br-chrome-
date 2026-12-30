@@ -29,7 +29,7 @@ Ideal para assistir a cursos, palestras, Vimeo, plataformas de streaming e playe
   - **Tradução em 3 níveis:** Chrome Built-in `Translator` API (on-device quando já baixada) → fallback Google Translate HTTPS → fallback MyMemory, com cache LRU.
   - **Modo Nuvem Opcional (suas chaves salvas só em `chrome.storage.local`):**
     - **Groq** (`whisper-large-v3-turbo` + `llama-3.1-8b-instant`)
-    - **Google Gemini** (`gemini-2.5-flash` multimodal em 1 chamada)
+    - **Google Gemini** (`gemini-3.5-flash-lite` multimodal em 1 chamada, com fallback automático para `gemini-helium` / `gemini-3.8-flash`)
     - **OpenAI** (`whisper-1` + `gpt-4o-mini`)
 - **Overlay moderno com Shadow DOM:**
   - Funciona em páginas normais, players HTML5 e **tela cheia (inclusive iframes)**.

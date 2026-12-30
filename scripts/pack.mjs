@@ -6,14 +6,21 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 const distDir = path.join(root, 'dist');
-const outputZip = path.join(root, 'legenda-pt-br-chrome-extension.zip');
+const manifestPath = path.join(root, 'public/manifest.json');
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const version = manifest.version || '1.0.0';
+const outputZip = path.join(root, `legenda-pt-br-chrome-extension-v${version}.zip`);
 
 if (!fs.existsSync(distDir)) {
   console.error('dist/ não encontrado. Execute npm run build primeiro.');
   process.exit(1);
 }
 
-fs.rmSync(outputZip, { force: true });
+for (const entry of fs.readdirSync(root)) {
+  if (entry.startsWith('legenda-pt-br-chrome-extension') && entry.endsWith('.zip')) {
+    fs.rmSync(path.join(root, entry), { force: true });
+  }
+}
 
 execFileSync('zip', ['-r', '-9', outputZip, '.'], {
   cwd: distDir,

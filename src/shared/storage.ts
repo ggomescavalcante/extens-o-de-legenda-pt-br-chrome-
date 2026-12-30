@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   sourceLanguage: DEFAULT_SOURCE_LANGUAGE,
   engine: 'local',
   localModel: 'onnx-community/whisper-base',
+  geminiModel: 'gemini-3.5-flash-lite',
   preferWebGpu: true,
   style: {
     fontSize: 22,
@@ -76,10 +77,20 @@ export function mergeSettings(
       ? partial.localModel
       : base.localModel;
 
+  const rawGeminiModel =
+    typeof partial.geminiModel === 'string' ? partial.geminiModel.trim() : '';
+  const nextGeminiModel =
+    !rawGeminiModel || rawGeminiModel === 'gemini-2.5-flash'
+      ? base.geminiModel === 'gemini-2.5-flash'
+        ? 'gemini-3.5-flash-lite'
+        : base.geminiModel
+      : rawGeminiModel;
+
   return {
     sourceLanguage: nextSource,
     engine: nextEngine,
     localModel: nextModel,
+    geminiModel: nextGeminiModel,
     preferWebGpu:
       typeof partial.preferWebGpu === 'boolean' ? partial.preferWebGpu : base.preferWebGpu,
     style: {

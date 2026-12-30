@@ -27,6 +27,7 @@ export interface ExtensionSettings {
   sourceLanguage: SourceLanguageCode;
   engine: EngineProvider;
   localModel: LocalWhisperModel;
+  geminiModel: string;
   preferWebGpu: boolean;
   style: SubtitleStyleSettings;
   audio: AudioSettings;

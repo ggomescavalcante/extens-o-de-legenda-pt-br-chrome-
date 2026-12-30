@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Legenda PT-BR — Legendas Universais de Vídeos",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Legenda vídeos fora do YouTube (mesmo sem legendas nativas) de 6 idiomas para Português Brasileiro em tempo real.",
   "icons": {
     "16": "icons/icon16.png",
