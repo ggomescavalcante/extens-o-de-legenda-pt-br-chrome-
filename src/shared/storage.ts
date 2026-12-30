@@ -7,7 +7,10 @@ import type {
   SubtitleEntry,
 } from './types';
 
+export const CURRENT_SETTINGS_VERSION = 2;
+
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  settingsVersion: CURRENT_SETTINGS_VERSION,
   sourceLanguage: DEFAULT_SOURCE_LANGUAGE,
   engine: 'local',
   localModel: 'onnx-community/whisper-base',
@@ -24,8 +27,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
   audio: {
     vadThreshold: 0.012,
-    silenceDurationMs: 550,
-    maxChunkDurationMs: 5000,
+    silenceDurationMs: 260,
+    maxChunkDurationMs: 1800,
     preferNativeTracks: false,
   },
 };
@@ -87,6 +90,10 @@ export function mergeSettings(
       : rawGeminiModel;
 
   return {
+    settingsVersion:
+      typeof partial.settingsVersion === 'number'
+        ? partial.settingsVersion
+        : (base.settingsVersion ?? CURRENT_SETTINGS_VERSION),
     sourceLanguage: nextSource,
     engine: nextEngine,
     localModel: nextModel,
@@ -125,14 +132,14 @@ export function mergeSettings(
       vadThreshold: clampNumber(partial.audio?.vadThreshold, 0.002, 0.08, base.audio.vadThreshold),
       silenceDurationMs: clampNumber(
         partial.audio?.silenceDurationMs,
-        250,
-        2000,
+        150,
+        1500,
         base.audio.silenceDurationMs,
       ),
       maxChunkDurationMs: clampNumber(
         partial.audio?.maxChunkDurationMs,
-        2500,
-        15000,
+        1000,
+        10000,
         base.audio.maxChunkDurationMs,
       ),
       preferNativeTracks:
@@ -140,6 +147,38 @@ export function mergeSettings(
           ? partial.audio.preferNativeTracks
           : base.audio.preferNativeTracks,
     },
+  };
+}
+
+export function migrateStoredSettings(
+  stored?: DeepPartial<ExtensionSettings>,
+): { settings: ExtensionSettings; migrated: boolean } {
+  if (!stored) {
+    return { settings: structuredClone(DEFAULT_SETTINGS), migrated: false };
+  }
+
+  const version = typeof stored.settingsVersion === 'number' ? stored.settingsVersion : 0;
+  const merged = mergeSettings(DEFAULT_SETTINGS, stored);
+
+  if (version >= CURRENT_SETTINGS_VERSION) {
+    return { settings: merged, migrated: false };
+  }
+
+  const nextAudio = { ...merged.audio };
+  if (stored.audio?.maxChunkDurationMs === 5000) {
+    nextAudio.maxChunkDurationMs = DEFAULT_SETTINGS.audio.maxChunkDurationMs;
+  }
+  if (stored.audio?.silenceDurationMs === 550) {
+    nextAudio.silenceDurationMs = DEFAULT_SETTINGS.audio.silenceDurationMs;
+  }
+
+  return {
+    settings: {
+      ...merged,
+      settingsVersion: CURRENT_SETTINGS_VERSION,
+      audio: nextAudio,
+    },
+    migrated: true,
   };
 }
 
@@ -155,17 +194,22 @@ function clampNumber(
 
 export async function getSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.sync.get(SETTINGS_KEY);
-  return mergeSettings(
-    DEFAULT_SETTINGS,
-    result[SETTINGS_KEY] as DeepPartial<ExtensionSettings> | undefined,
-  );
+  const stored = result[SETTINGS_KEY] as DeepPartial<ExtensionSettings> | undefined;
+  const { settings, migrated } = migrateStoredSettings(stored);
+  if (migrated) {
+    await chrome.storage.sync.set({ [SETTINGS_KEY]: settings });
+  }
+  return settings;
 }
 
 export async function saveSettings(
   partial: DeepPartial<ExtensionSettings>,
 ): Promise<ExtensionSettings> {
   const current = await getSettings();
-  const next = mergeSettings(current, partial);
+  const next = mergeSettings(current, {
+    ...partial,
+    settingsVersion: CURRENT_SETTINGS_VERSION,
+  });
   await chrome.storage.sync.set({ [SETTINGS_KEY]: next });
   return next;
 }

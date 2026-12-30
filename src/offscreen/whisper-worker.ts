@@ -213,6 +213,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         language: data.whisperLanguage,
         task: 'transcribe',
         return_timestamps: false,
+        num_beams: 1,
+        max_new_tokens: 64,
       });
       const text = Array.isArray(output)
         ? output.map((o) => o.text ?? '').join(' ').trim()

@@ -102,7 +102,7 @@ declare global {
         width: max-content;
         pointer-events: auto;
         z-index: 2147483647;
-        transition: opacity 220ms ease, transform 220ms ease;
+        transition: opacity 90ms ease, transform 90ms ease;
         opacity: 1;
       }
       .wrap.hidden {
@@ -590,7 +590,11 @@ declare global {
       lastEntry = message.entry;
       sessionActive = true;
       render();
-      scheduleAutoHide();
+      if (message.entry.isPartial) {
+        clearHideTimer();
+      } else {
+        scheduleAutoHide();
+      }
       return false;
     }
 

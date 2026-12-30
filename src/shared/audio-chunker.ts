@@ -6,6 +6,7 @@ export interface AudioChunkerOptions {
   maxChunkDurationMs?: number;
   preRollMs?: number;
   overlapMs?: number;
+  adaptiveNoiseFloor?: boolean;
 }
 
 export interface EmittedAudioChunk {
@@ -22,6 +23,10 @@ export class AudioChunker {
   private maxChunkDurationMs: number;
   private readonly preRollMaxSamples: number;
   private readonly overlapSamples: number;
+  private readonly adaptiveNoiseFloor: boolean;
+
+  private noiseFloor = 0;
+  private hasNoiseFloor = false;
 
   private preRoll: Float32Array[] = [];
   private preRollLength = 0;
@@ -34,19 +39,24 @@ export class AudioChunker {
   constructor(options: AudioChunkerOptions = {}) {
     this.sampleRate = options.sampleRate ?? 16000;
     this.vadThreshold = options.vadThreshold ?? 0.012;
-    this.silenceDurationMs = options.silenceDurationMs ?? 550;
-    this.minSpeechMs = options.minSpeechMs ?? 900;
-    this.maxChunkDurationMs = options.maxChunkDurationMs ?? 5000;
-    this.preRollMaxSamples = Math.round((this.sampleRate * (options.preRollMs ?? 300)) / 1000);
-    this.overlapSamples = Math.round((this.sampleRate * (options.overlapMs ?? 350)) / 1000);
+    this.silenceDurationMs = options.silenceDurationMs ?? 260;
+    this.minSpeechMs = options.minSpeechMs ?? 450;
+    this.maxChunkDurationMs = options.maxChunkDurationMs ?? 1800;
+    this.preRollMaxSamples = Math.round((this.sampleRate * (options.preRollMs ?? 160)) / 1000);
+    this.overlapSamples = Math.round((this.sampleRate * (options.overlapMs ?? 150)) / 1000);
+    this.adaptiveNoiseFloor = options.adaptiveNoiseFloor ?? true;
   }
 
   public updateConfig(options: Partial<AudioChunkerOptions>): void {
-    if (typeof options.vadThreshold === 'number') this.vadThreshold = options.vadThreshold;
+    if (typeof options.vadThreshold === 'number') {
+      this.vadThreshold = options.vadThreshold;
+    }
     if (typeof options.silenceDurationMs === 'number') {
       this.silenceDurationMs = options.silenceDurationMs;
     }
-    if (typeof options.minSpeechMs === 'number') this.minSpeechMs = options.minSpeechMs;
+    if (typeof options.minSpeechMs === 'number') {
+      this.minSpeechMs = options.minSpeechMs;
+    }
     if (typeof options.maxChunkDurationMs === 'number') {
       this.maxChunkDurationMs = options.maxChunkDurationMs;
     }
@@ -55,7 +65,14 @@ export class AudioChunker {
   public push(samples: Float32Array, rms?: number): EmittedAudioChunk[] {
     if (samples.length === 0) return [];
     const energy = typeof rms === 'number' ? rms : computeRms(samples);
-    const isVoice = energy >= this.vadThreshold;
+    const effectiveThreshold = this.getEffectiveThreshold();
+    const isVoice = energy >= effectiveThreshold;
+
+    // Update noise floor gently only when energy looks like background noise / pause
+    if (this.adaptiveNoiseFloor) {
+      this.updateNoiseFloor(energy, isVoice);
+    }
+
     const emitted: EmittedAudioChunk[] = [];
 
     if (!this.inSpeech) {
@@ -141,7 +158,7 @@ export class AudioChunker {
       this.reset();
       return null;
     }
-    const minFlushSamples = Math.round(this.sampleRate * 0.4);
+    const minFlushSamples = Math.round(this.sampleRate * 0.25);
     if (this.activeLength < minFlushSamples) {
       this.reset();
       return null;
@@ -162,6 +179,36 @@ export class AudioChunker {
     this.activeLength = 0;
     this.inSpeech = false;
     this.trailingSilenceSamples = 0;
+    this.noiseFloor = 0;
+    this.hasNoiseFloor = false;
+  }
+
+  private getEffectiveThreshold(): number {
+    if (!this.adaptiveNoiseFloor || !this.hasNoiseFloor) {
+      return this.vadThreshold;
+    }
+    const adaptive = this.noiseFloor * 1.85;
+    const ceiling = this.vadThreshold * 4;
+    return Math.min(ceiling, Math.max(this.vadThreshold, adaptive));
+  }
+
+  private updateNoiseFloor(energy: number, isVoice: boolean): void {
+    if (!this.hasNoiseFloor) {
+      // Seed only from low/non-speech frames so opening speech doesn't spike floor
+      if (energy <= this.vadThreshold * 2.5) {
+        this.noiseFloor = energy;
+        this.hasNoiseFloor = true;
+      }
+      return;
+    }
+
+    if (!isVoice || energy <= this.noiseFloor * 1.6) {
+      const alpha = energy < this.noiseFloor ? 0.15 : 0.04;
+      this.noiseFloor = this.noiseFloor * (1 - alpha) + energy * alpha;
+    } else if (energy > this.vadThreshold && energy <= this.vadThreshold * 2.5) {
+      // Allow very slow upward drift on steady background music beds
+      this.noiseFloor = this.noiseFloor * 0.992 + energy * 0.008;
+    }
   }
 
   private appendActive(samples: Float32Array): void {

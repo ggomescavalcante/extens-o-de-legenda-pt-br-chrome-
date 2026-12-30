@@ -24,6 +24,7 @@ export interface AudioSettings {
 }
 
 export interface ExtensionSettings {
+  settingsVersion?: number;
   sourceLanguage: SourceLanguageCode;
   engine: EngineProvider;
   localModel: LocalWhisperModel;
@@ -47,6 +48,7 @@ export interface SubtitleEntry {
   timestampMs: number;
   durationMs: number;
   source: 'audio' | 'native-track';
+  isPartial?: boolean;
 }
 
 export type SessionPhase =

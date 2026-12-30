@@ -498,15 +498,20 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 
   if (message.type === 'OFFSCREEN_SUBTITLE_RESULT') {
     void (async () => {
-      await ensureStateLoaded();
-      await appendTranscriptEntry(message.tabId, message.entry);
-      // Forward to all frames in the target tab so fullscreen iframes receive captions too
+      // Push to overlay immediately for minimum perceived latency
       chrome.tabs
         .sendMessage(message.tabId, {
           type: 'OVERLAY_SET_SUBTITLE',
           entry: message.entry,
         } satisfies RuntimeMessage)
         .catch(() => undefined);
+
+      if (message.entry.isPartial) {
+        return;
+      }
+
+      await ensureStateLoaded();
+      await appendTranscriptEntry(message.tabId, message.entry);
       await broadcastState(message.entry);
     })();
     return false;

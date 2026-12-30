@@ -20,7 +20,7 @@ const BaseProcessor: typeof AudioWorkletProcessorBase =
     .AudioWorkletProcessor;
 
 const TARGET_SAMPLE_RATE = 16000;
-const BLOCK_SAMPLES = 1600; // 100ms at 16 kHz
+const BLOCK_SAMPLES = 800; // 50ms at 16 kHz
 
 class LegendaAudioProcessor extends BaseProcessor {
   private readonly ratio: number;

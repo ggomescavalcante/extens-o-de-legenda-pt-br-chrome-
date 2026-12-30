@@ -24,12 +24,17 @@ Ideal para assistir a cursos, palestras, Vimeo, plataformas de streaming e playe
 ## Recursos Principais
 
 - **Funciona sem legendas do site:** captura o áudio diretamente via `chrome.tabCapture` + Offscreen Document + `AudioWorklet` (downsampling contínuo para 16 kHz mono sem silenciar o áudio do vídeo para você).
+- **Modo Tempo Real (baixa latência):**
+  - Blocos curtos de até **1,8s**, pausa de **260ms** e **AudioWorklet de 50ms** com **piso de ruído adaptativo** (melhor em vídeos com música de fundo).
+  - **Streaming SSE no Gemini** (`thinkingLevel: MINIMAL`) exibindo a tradução em PT-BR progressivamente antes do fim da frase.
+  - **Pipeline paralelo na nuvem** (até 3 trechos simultâneos com descarte automático de respostas atrasadas fora de ordem).
+  - **Whisper local com greedy decoding** (`num_beams: 1`, `max_new_tokens: 64`); para menor atraso em CPU sem GPU, escolha **Whisper Tiny** ou **Groq/Gemini**.
 - **Arquitetura Híbrida de IA:**
   - **Modo Local Gratuito (padrão, sem API key):** Whisper multilíngue ONNX (`onnx-community/whisper-base` ou `whisper-tiny`) rodando em Web Worker via `@huggingface/transformers` (WebGPU com fallback automático para WASM local empacotado em `dist/ort/`).
   - **Tradução em 3 níveis:** Chrome Built-in `Translator` API (on-device quando já baixada) → fallback Google Translate HTTPS → fallback MyMemory, com cache LRU.
   - **Modo Nuvem Opcional (suas chaves salvas só em `chrome.storage.local`):**
     - **Groq** (`whisper-large-v3-turbo` + `llama-3.1-8b-instant`)
-    - **Google Gemini** (`gemini-3.5-flash-lite` multimodal em 1 chamada, com fallback automático para `gemini-helium` / `gemini-3.8-flash`)
+    - **Google Gemini** (`gemini-3.5-flash-lite` multimodal via streaming SSE em 1 chamada, com fallback automático para `gemini-helium` / `gemini-3.8-flash`)
     - **OpenAI** (`whisper-1` + `gpt-4o-mini`)
 - **Overlay moderno com Shadow DOM:**
   - Funciona em páginas normais, players HTML5 e **tela cheia (inclusive iframes)**.

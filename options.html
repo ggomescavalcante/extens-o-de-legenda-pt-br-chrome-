@@ -51,7 +51,7 @@
                 <span class="engine-name">Google Gemini</span>
                 <span class="chip chip-smart">Multimodal</span>
               </div>
-              <p class="engine-desc">Usa <code>gemini-3.5-flash-lite</code> (com fallback automático) em uma única chamada (áudio → PT-BR com contexto).</p>
+              <p class="engine-desc">Usa <code>gemini-3.5-flash-lite</code> com <strong>streaming em tempo real</strong> (<code>thinkingLevel: MINIMAL</code>) e fallback automático.</p>
             </label>
 
             <label class="engine-option" data-engine="openai">
@@ -68,10 +68,10 @@
             <h3>Opções do Modo Local (Whisper ONNX)</h3>
             <div class="field-row">
               <div class="field">
-                <label for="local-model">Modelo Whisper multilíngue</label>
+                <label for="local-model">Modelo Whisper multilíngue (use Tiny para menor atraso sem GPU)</label>
                 <select id="local-model">
-                  <option value="onnx-community/whisper-base">Whisper Base — Recomendado (~77 MB WASM / ~206 MB WebGPU)</option>
-                  <option value="onnx-community/whisper-tiny">Whisper Tiny — Mais leve e rápido (~40 MB)</option>
+                  <option value="onnx-community/whisper-base">Whisper Base — Mais precisão (~77 MB WASM / ~206 MB WebGPU)</option>
+                  <option value="onnx-community/whisper-tiny">Whisper Tiny — Mais rápido em CPU (~40 MB)</option>
                 </select>
               </div>
               <label class="checkbox-field">
@@ -230,13 +230,13 @@
             </div>
 
             <div class="field">
-              <label for="opt-silence">Pausa para fechar frase: <strong id="val-silence">550ms</strong></label>
-              <input type="range" id="opt-silence" min="300" max="1500" step="50" />
+              <label for="opt-silence">Pausa para fechar frase: <strong id="val-silence">260ms</strong></label>
+              <input type="range" id="opt-silence" min="150" max="1500" step="20" />
             </div>
 
             <div class="field">
-              <label for="opt-max-chunk">Duração máxima do bloco: <strong id="val-max-chunk">5.0s</strong></label>
-              <input type="range" id="opt-max-chunk" min="2500" max="12000" step="500" />
+              <label for="opt-max-chunk">Duração máxima do bloco: <strong id="val-max-chunk">1.8s</strong></label>
+              <input type="range" id="opt-max-chunk" min="1000" max="10000" step="200" />
             </div>
 
             <label class="checkbox-field span-2">

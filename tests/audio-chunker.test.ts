@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AudioChunker } from '../src/shared/audio-chunker';
 
-function makeBlock(amplitude: number, samples = 1600): Float32Array {
+function makeBlock(amplitude: number, samples = 800): Float32Array {
   const arr = new Float32Array(samples);
   arr.fill(amplitude);
   return arr;
@@ -12,50 +12,52 @@ describe('AudioChunker', () => {
     const chunker = new AudioChunker({
       sampleRate: 16000,
       vadThreshold: 0.02,
-      silenceDurationMs: 500,
-      minSpeechMs: 800,
-      maxChunkDurationMs: 5000,
-      preRollMs: 200,
+      silenceDurationMs: 250,
+      minSpeechMs: 450,
+      maxChunkDurationMs: 1800,
+      preRollMs: 150,
+      adaptiveNoiseFloor: false,
     });
 
-    // 300ms silence (pre-roll keeps 200ms)
-    expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
-    expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
-    expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
+    // 250ms silence (pre-roll keeps 150ms)
+    for (let i = 0; i < 5; i++) {
+      expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
+    }
 
-    // 800ms speech
-    for (let i = 0; i < 8; i++) {
+    // 500ms speech (10 blocks x 50ms)
+    for (let i = 0; i < 10; i++) {
       expect(chunker.push(makeBlock(0.1))).toHaveLength(0);
     }
 
-    // 400ms silence -> still below 500ms
+    // 200ms silence -> still below 250ms
     for (let i = 0; i < 4; i++) {
       expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
     }
 
-    // 5th silent block (500ms) -> emits chunk including 200ms pre-roll
+    // 5th silent block (250ms) -> emits chunk including 150ms pre-roll
     const emitted = chunker.push(makeBlock(0.001));
     expect(emitted).toHaveLength(1);
     expect(emitted[0].reason).toBe('silence');
-    expect(emitted[0].durationMs).toBe(1500);
+    expect(emitted[0].durationMs).toBe(900);
   });
 
   it('splits continuous speech at maxChunkDurationMs with overlap', () => {
     const chunker = new AudioChunker({
       sampleRate: 16000,
       vadThreshold: 0.02,
-      silenceDurationMs: 600,
-      minSpeechMs: 500,
+      silenceDurationMs: 300,
+      minSpeechMs: 400,
       maxChunkDurationMs: 1000,
-      overlapMs: 200,
+      overlapMs: 150,
       preRollMs: 0,
+      adaptiveNoiseFloor: false,
     });
 
     let emittedCount = 0;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 20; i++) {
       const res = chunker.push(makeBlock(0.1));
       emittedCount += res.length;
-      if (i === 9) {
+      if (i === 19) {
         expect(res).toHaveLength(1);
         expect(res[0].reason).toBe('max-duration');
         expect(res[0].durationMs).toBe(1000);
@@ -63,29 +65,63 @@ describe('AudioChunker', () => {
     }
     expect(emittedCount).toBe(1);
 
-    // Flush should carry the 200ms overlap plus next 300ms voice
-    expect(chunker.push(makeBlock(0.1))).toHaveLength(0);
-    expect(chunker.push(makeBlock(0.1))).toHaveLength(0);
-    expect(chunker.push(makeBlock(0.1))).toHaveLength(0);
+    // Flush should carry the 150ms overlap plus next 200ms voice (350ms >= 250ms min flush)
+    for (let i = 0; i < 4; i++) {
+      expect(chunker.push(makeBlock(0.1))).toHaveLength(0);
+    }
     const flushed = chunker.flush();
     expect(flushed).not.toBeNull();
     expect(flushed?.reason).toBe('flush');
-    expect(flushed?.durationMs).toBe(500);
+    expect(flushed?.durationMs).toBe(350);
   });
 
   it('discards short noise bursts below minSpeechMs', () => {
     const chunker = new AudioChunker({
       sampleRate: 16000,
       vadThreshold: 0.02,
-      silenceDurationMs: 300,
-      minSpeechMs: 900,
+      silenceDurationMs: 200,
+      minSpeechMs: 450,
       preRollMs: 0,
+      adaptiveNoiseFloor: false,
     });
 
     chunker.push(makeBlock(0.1));
     chunker.push(makeBlock(0.1));
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       expect(chunker.push(makeBlock(0.001))).toHaveLength(0);
     }
+  });
+
+  it('adapts threshold above steady background music floor while still detecting speech pauses', () => {
+    const chunker = new AudioChunker({
+      sampleRate: 16000,
+      vadThreshold: 0.012,
+      silenceDurationMs: 250,
+      minSpeechMs: 400,
+      maxChunkDurationMs: 1800,
+      preRollMs: 100,
+      adaptiveNoiseFloor: true,
+    });
+
+    // Steady background music bed slightly above base threshold (0.018)
+    for (let i = 0; i < 80; i++) {
+      chunker.push(makeBlock(0.018));
+    }
+
+    // Loud speech starts (0.12) for 500ms
+    for (let i = 0; i < 10; i++) {
+      chunker.push(makeBlock(0.12));
+    }
+
+    // Drop back to background music bed (0.018) -> adaptive floor treats it as pause and emits!
+    let emittedReason: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const out = chunker.push(makeBlock(0.018));
+      if (out.length > 0) {
+        emittedReason = out[0].reason;
+        break;
+      }
+    }
+    expect(emittedReason).toBe('silence');
   });
 });

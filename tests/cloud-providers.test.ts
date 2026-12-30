@@ -1,16 +1,38 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GEMINI_MODEL,
+  parseStreamedSubtitleText,
   resetGeminiModelCache,
   testCloudProviderKey,
   transcribeAndTranslateWithGemini,
   transcribeAndTranslateWithGroq,
   transcribeAndTranslateWithOpenAI,
 } from '../src/shared/cloud-providers';
-import { DEFAULT_SETTINGS, mergeSettings } from '../src/shared/storage';
+import {
+  CURRENT_SETTINGS_VERSION,
+  DEFAULT_SETTINGS,
+  mergeSettings,
+  migrateStoredSettings,
+} from '../src/shared/storage';
 import { PtBrTranslator } from '../src/shared/translator';
 
 const SAMPLE_PCM = new Float32Array(1600);
+
+function makeSseResponse(events: unknown[]): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const evt of events) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(evt)}\n\n`));
+      }
+      controller.close();
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  });
+}
 
 describe('cloud-providers', () => {
   beforeEach(() => {
@@ -55,35 +77,91 @@ describe('cloud-providers', () => {
     });
   });
 
-  it('uses gemini-3.5-flash-lite with x-goog-api-key header and no query param key', async () => {
-    const mockFetch = vi.fn().mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [{ text: '```json\n{"original":"こんにちは","ptBr":"Olá!"}\n```' }],
-              },
-            },
-          ],
-        }),
-        { status: 200 },
-      ),
-    );
+  it('streams Gemini SSE progressively with MINIMAL thinking and ignores thought parts', async () => {
+    const sse = makeSseResponse([
+      { candidates: [{ content: { parts: [{ text: 'internal reasoning', thought: true }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'PT: Olá ' }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'pessoal!' }] } }] },
+      { candidates: [{ content: { parts: [{ text: '\nORIG: Hello everyone!' }] } }] },
+    ]);
+    const mockFetch = vi.fn().mockResolvedValueOnce(sse);
+    const partials: string[] = [];
+
     const result = await transcribeAndTranslateWithGemini(
       SAMPLE_PCM,
-      'ja',
+      'en-US',
+      'AQ.fake_test_key',
+      [],
+      mockFetch,
+      DEFAULT_GEMINI_MODEL,
+      {
+        bilingual: true,
+        onPartial: (p) => partials.push(p.ptBr),
+      },
+    );
+
+    expect(result).toEqual({ original: 'Hello everyone!', ptBr: 'Olá pessoal!' });
+    expect(partials).toEqual(['Olá', 'Olá pessoal!']);
+    expect(partials.join(' ')).not.toContain('internal reasoning');
+
+    const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
+    const calledInit = mockFetch.mock.calls[0]?.[1] as {
+      headers?: Record<string, string>;
+      body?: string;
+    };
+    expect(calledUrl).toContain(`models/${DEFAULT_GEMINI_MODEL}:streamGenerateContent?alt=sse`);
+    expect(calledUrl).not.toContain('gemini-2.5-flash');
+    expect(calledUrl).not.toContain('key=');
+    expect(calledInit.headers?.['x-goog-api-key']).toBe('AQ.fake_test_key');
+
+    const sentBody = JSON.parse(calledInit.body ?? '{}') as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string }; maxOutputTokens?: number };
+    };
+    expect(sentBody.generationConfig?.thinkingConfig?.thinkingLevel).toBe('MINIMAL');
+    expect(sentBody.generationConfig?.maxOutputTokens).toBe(160);
+  });
+
+  it('retries without thinkingConfig if a model returns HTTP 400 mentioning thinking', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('thinkingConfig is not supported for this model', { status: 400 }),
+      )
+      .mockResolvedValueOnce(
+        makeSseResponse([
+          { candidates: [{ content: { parts: [{ text: 'PT: Tudo bem?\nORIG: All good?' }] } }] },
+        ]),
+      );
+
+    const result = await transcribeAndTranslateWithGemini(
+      SAMPLE_PCM,
+      'en-US',
       'AQ.fake_test_key',
       [],
       mockFetch,
     );
-    expect(result).toEqual({ original: 'こんにちは', ptBr: 'Olá!' });
-    const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
-    const calledInit = mockFetch.mock.calls[0]?.[1] as { headers?: Record<string, string> } | undefined;
-    expect(calledUrl).toContain(`models/${DEFAULT_GEMINI_MODEL}:generateContent`);
-    expect(calledUrl).not.toContain('gemini-2.5-flash');
-    expect(calledUrl).not.toContain('key=');
-    expect(calledInit?.headers?.['x-goog-api-key']).toBe('AQ.fake_test_key');
+    expect(result).toEqual({ original: 'All good?', ptBr: 'Tudo bem?' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const retryBody = JSON.parse(String(mockFetch.mock.calls[1]?.[1]?.body ?? '{}')) as {
+      generationConfig?: Record<string, unknown>;
+    };
+    expect(retryBody.generationConfig?.thinkingConfig).toBeUndefined();
+  });
+
+  it('parses both line-by-line and JSON formats and handles NONE', () => {
+    expect(parseStreamedSubtitleText('PT: Oi\nORIG: Hi', true)).toEqual({
+      ptBr: 'Oi',
+      original: 'Hi',
+    });
+    expect(parseStreamedSubtitleText('PT: Oi\nORIG: Hi', false)).toEqual({
+      ptBr: 'Oi',
+      original: '',
+    });
+    expect(parseStreamedSubtitleText('{"original":"こんにちは","ptBr":"Olá!"}', true)).toEqual({
+      original: 'こんにちは',
+      ptBr: 'Olá!',
+    });
+    expect(parseStreamedSubtitleText('NONE', true)).toEqual({ original: '', ptBr: '' });
   });
 
   it('auto-fails over to next Gemini model on HTTP 404 and caches the working model', async () => {
@@ -101,7 +179,7 @@ describe('cloud-providers', () => {
               },
             ],
           }),
-          { status: 200 },
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
       )
       .mockResolvedValueOnce(
@@ -115,31 +193,37 @@ describe('cloud-providers', () => {
               },
             ],
           }),
-          { status: 200 },
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
       );
 
     const first = await transcribeAndTranslateWithGemini(
       SAMPLE_PCM,
       'en-US',
-      'AIza_test',
+      'AQ.fake_test_key',
       [],
       mockFetch,
     );
     expect(first).toEqual({ original: 'Hello', ptBr: 'Olá' });
-    expect(String(mockFetch.mock.calls[0]?.[0])).toContain('models/gemini-3.5-flash-lite:generateContent');
-    expect(String(mockFetch.mock.calls[1]?.[0])).toContain('models/gemini-helium:generateContent');
+    expect(String(mockFetch.mock.calls[0]?.[0])).toContain(
+      'models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse',
+    );
+    expect(String(mockFetch.mock.calls[1]?.[0])).toContain(
+      'models/gemini-helium:streamGenerateContent?alt=sse',
+    );
 
     const second = await transcribeAndTranslateWithGemini(
       SAMPLE_PCM,
       'en-US',
-      'AIza_test',
+      'AQ.fake_test_key',
       [],
       mockFetch,
     );
     expect(second).toEqual({ original: 'Bye', ptBr: 'Tchau' });
     expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(String(mockFetch.mock.calls[2]?.[0])).toContain('models/gemini-helium:generateContent');
+    expect(String(mockFetch.mock.calls[2]?.[0])).toContain(
+      'models/gemini-helium:streamGenerateContent?alt=sse',
+    );
   });
 
   it('does not trigger fallback on HTTP 401 auth errors', async () => {
@@ -148,15 +232,34 @@ describe('cloud-providers', () => {
       .mockResolvedValueOnce(new Response('API key not valid', { status: 401 }));
 
     await expect(
-      transcribeAndTranslateWithGemini(SAMPLE_PCM, 'en-US', 'AIza_bad', [], mockFetch),
+      transcribeAndTranslateWithGemini(SAMPLE_PCM, 'en-US', 'AQ.bad_test_key', [], mockFetch),
     ).rejects.toThrow(/401/);
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('migrates legacy gemini-2.5-flash setting to gemini-3.5-flash-lite', () => {
-    expect(DEFAULT_SETTINGS.geminiModel).toBe('gemini-3.5-flash-lite');
-    const migrated = mergeSettings(DEFAULT_SETTINGS, { geminiModel: 'gemini-2.5-flash' });
-    expect(migrated.geminiModel).toBe('gemini-3.5-flash-lite');
+  it('migrates legacy v1.0.x latency defaults and gemini-2.5-flash to real-time v2 defaults', () => {
+    expect(DEFAULT_SETTINGS.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
+    expect(DEFAULT_SETTINGS.audio.maxChunkDurationMs).toBe(1800);
+    expect(DEFAULT_SETTINGS.audio.silenceDurationMs).toBe(260);
+
+    const { settings, migrated } = migrateStoredSettings({
+      geminiModel: 'gemini-2.5-flash',
+      audio: { maxChunkDurationMs: 5000, silenceDurationMs: 550 },
+    });
+    expect(migrated).toBe(true);
+    expect(settings.settingsVersion).toBe(CURRENT_SETTINGS_VERSION);
+    expect(settings.geminiModel).toBe('gemini-3.5-flash-lite');
+    expect(settings.audio.maxChunkDurationMs).toBe(1800);
+    expect(settings.audio.silenceDurationMs).toBe(260);
+
+    // Already on v2 -> preserves explicit user customization (even 5000ms)
+    const manual = migrateStoredSettings({
+      settingsVersion: CURRENT_SETTINGS_VERSION,
+      audio: { maxChunkDurationMs: 5000, silenceDurationMs: 550 },
+    });
+    expect(manual.migrated).toBe(false);
+    expect(manual.settings.audio.maxChunkDurationMs).toBe(5000);
+    expect(manual.settings.audio.silenceDurationMs).toBe(550);
 
     const custom = mergeSettings(DEFAULT_SETTINGS, { geminiModel: 'gemini-3.8-flash' });
     expect(custom.geminiModel).toBe('gemini-3.8-flash');

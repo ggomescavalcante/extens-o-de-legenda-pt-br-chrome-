@@ -27,7 +27,9 @@ interface PendingRequest {
   reject: (err: Error) => void;
 }
 
-const MAX_QUEUE_SIZE = 2;
+const MAX_LOCAL_QUEUE_SIZE = 1;
+const MAX_CLOUD_IN_FLIGHT = 3;
+const CLOUD_TIMEOUT_MS = 8000;
 
 const translator = new PtBrTranslator();
 const chunker = new AudioChunker({ sampleRate: 16000 });
@@ -51,8 +53,12 @@ let keepalivePort: chrome.runtime.Port | null = null;
 let isCapturing = false;
 let isProcessingQueue = false;
 let chunkQueue: EmittedAudioChunk[] = [];
+let cloudInFlight = 0;
+let activeAbortControllers = new Set<AbortController>();
 let recentOriginalContext: string[] = [];
 let sequenceCounter = 0;
+let latestDisplayedSeq = 0;
+let latestFinalSeq = 0;
 
 function sendStatus(
   phase: SessionPhase,
@@ -230,81 +236,137 @@ async function preloadLocalModel(
   });
 }
 
-async function processChunk(chunk: EmittedAudioChunk): Promise<void> {
+async function processChunk(chunk: EmittedAudioChunk, chunkSeq: number): Promise<void> {
   if (!isCapturing || !activeSettings || activeTabId === null) return;
   const settings = activeSettings;
   const keys = activeApiKeys;
   const sourceLang = settings.sourceLanguage;
+  const isCloud = settings.engine !== 'local';
+  const entryId = `sub-${chunkSeq}`;
 
-  sendStatus('transcribing', 'Transcrevendo e traduzindo para PT-BR...', null, null);
+  if (chunkSeq >= latestDisplayedSeq) {
+    sendStatus('transcribing', 'Transcrevendo e traduzindo para PT-BR...', null, null);
+  }
 
   let original = '';
   let ptBr = '';
+  let controller: AbortController | null = null;
+  let timeoutId: number | null = null;
 
-  if (settings.engine === 'local') {
-    const rawText = await transcribeLocal(chunk.samples, settings);
-    original = cleanWhisperText(rawText);
-    if (!original) {
-      if (isCapturing) {
-        sendStatus('listening', `Ouvindo áudio da aba (${workerBackendLabel})`, null, null);
-      }
-      return;
+  try {
+    if (isCloud) {
+      controller = new AbortController();
+      activeAbortControllers.add(controller);
+      timeoutId = window.setTimeout(() => {
+        controller?.abort(new Error('Tempo limite excedido ao aguardar resposta da API.'));
+      }, CLOUD_TIMEOUT_MS);
     }
-    const translated = await translator.translate(original, sourceLang);
-    ptBr = translated.text.trim();
-  } else if (settings.engine === 'groq') {
-    const result = await transcribeAndTranslateWithGroq(
-      chunk.samples,
-      sourceLang,
-      keys.groqApiKey,
-      recentOriginalContext,
-      translator,
-    );
-    original = result.original;
-    ptBr = result.ptBr;
-  } else if (settings.engine === 'gemini') {
-    const result = await transcribeAndTranslateWithGemini(
-      chunk.samples,
-      sourceLang,
-      keys.geminiApiKey,
-      recentOriginalContext,
-      fetch,
-      settings.geminiModel,
-    );
-    original = result.original;
-    ptBr = result.ptBr;
-  } else {
-    const result = await transcribeAndTranslateWithOpenAI(
-      chunk.samples,
-      sourceLang,
-      keys.openaiApiKey,
-      recentOriginalContext,
-      translator,
-    );
-    original = result.original;
-    ptBr = result.ptBr;
+
+    if (settings.engine === 'local') {
+      const rawText = await transcribeLocal(chunk.samples, settings);
+      original = cleanWhisperText(rawText);
+      if (!original) {
+        if (isCapturing) {
+          sendStatus('listening', `Ouvindo áudio da aba (${workerBackendLabel})`, null, null);
+        }
+        return;
+      }
+      const translated = await translator.translate(original, sourceLang);
+      ptBr = translated.text.trim();
+    } else if (settings.engine === 'groq') {
+      const result = await transcribeAndTranslateWithGroq(
+        chunk.samples,
+        sourceLang,
+        keys.groqApiKey,
+        recentOriginalContext,
+        translator,
+        fetch,
+        controller?.signal,
+      );
+      original = result.original;
+      ptBr = result.ptBr;
+    } else if (settings.engine === 'gemini') {
+      const result = await transcribeAndTranslateWithGemini(
+        chunk.samples,
+        sourceLang,
+        keys.geminiApiKey,
+        recentOriginalContext,
+        fetch,
+        settings.geminiModel,
+        {
+          bilingual: settings.style.bilingual,
+          signal: controller?.signal,
+          onPartial: (partial) => {
+            if (!isCapturing || chunkSeq < latestDisplayedSeq || chunkSeq < latestFinalSeq) {
+              return;
+            }
+            latestDisplayedSeq = chunkSeq;
+            sendSubtitle({
+              id: entryId,
+              original: partial.original,
+              ptBr: partial.ptBr,
+              sourceLanguage: sourceLang,
+              timestampMs: Date.now(),
+              durationMs: chunk.durationMs,
+              source: 'audio',
+              isPartial: true,
+            });
+          },
+        },
+      );
+      original = result.original;
+      ptBr = result.ptBr;
+    } else {
+      const result = await transcribeAndTranslateWithOpenAI(
+        chunk.samples,
+        sourceLang,
+        keys.openaiApiKey,
+        recentOriginalContext,
+        translator,
+        fetch,
+        controller?.signal,
+      );
+      original = result.original;
+      ptBr = result.ptBr;
+    }
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    if (controller) activeAbortControllers.delete(controller);
   }
 
   if (!isCapturing) return;
 
-  if (!original || !ptBr) {
-    sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
+  // Guard against out-of-order cloud responses overwriting newer captions
+  if (chunkSeq < latestFinalSeq) {
     return;
   }
 
-  recentOriginalContext.push(original);
-  if (recentOriginalContext.length > 4) {
-    recentOriginalContext = recentOriginalContext.slice(-4);
+  if (!ptBr) {
+    if (cloudInFlight <= 1) {
+      sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
+    }
+    return;
   }
 
+  if (original) {
+    recentOriginalContext.push(original);
+    if (recentOriginalContext.length > 4) {
+      recentOriginalContext = recentOriginalContext.slice(-4);
+    }
+  }
+
+  latestFinalSeq = chunkSeq;
+  latestDisplayedSeq = Math.max(latestDisplayedSeq, chunkSeq);
+
   const entry: SubtitleEntry = {
-    id: `sub-${Date.now()}-${++sequenceCounter}`,
+    id: entryId,
     original,
     ptBr,
     sourceLanguage: sourceLang,
     timestampMs: Date.now(),
     durationMs: chunk.durationMs,
     source: 'audio',
+    isPartial: false,
   };
 
   sendSubtitle(entry);
@@ -318,15 +380,39 @@ async function processChunk(chunk: EmittedAudioChunk): Promise<void> {
   );
 }
 
-async function drainQueue(): Promise<void> {
+function dispatchCloudChunk(chunk: EmittedAudioChunk): void {
+  const chunkSeq = ++sequenceCounter;
+  cloudInFlight++;
+  void processChunk(chunk, chunkSeq)
+    .catch((err) => {
+      if (!isCapturing) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('Tempo limite')) {
+        sendStatus('listening', 'Ouvindo áudio da aba...', null, null);
+        return;
+      }
+      sendStatus('error', 'Falha ao legendar trecho', null, message);
+    })
+    .finally(() => {
+      cloudInFlight = Math.max(0, cloudInFlight - 1);
+      if (isCapturing && activeSettings?.engine !== 'local' && chunkQueue.length > 0) {
+        const next = chunkQueue.shift()!;
+        dispatchCloudChunk(next);
+      }
+    });
+}
+
+async function drainLocalQueue(): Promise<void> {
   if (isProcessingQueue) return;
   isProcessingQueue = true;
 
   try {
-    while (chunkQueue.length > 0 && isCapturing) {
+    while (chunkQueue.length > 0 && isCapturing && activeSettings?.engine === 'local') {
       const next = chunkQueue.shift()!;
+      const chunkSeq = ++sequenceCounter;
       try {
-        await processChunk(next);
+        await processChunk(next, chunkSeq);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         sendStatus('error', 'Falha ao legendar trecho', null, message);
@@ -338,19 +424,43 @@ async function drainQueue(): Promise<void> {
 }
 
 function enqueueChunk(chunk: EmittedAudioChunk): void {
-  if (!isCapturing) return;
-  // Keep captions real-time by dropping oldest pending chunk when backlog grows
-  while (chunkQueue.length >= MAX_QUEUE_SIZE) {
-    chunkQueue.shift();
+  if (!isCapturing || !activeSettings) return;
+
+  if (activeSettings.engine === 'local') {
+    // Local mode stays sequential; keep only the freshest pending chunk
+    while (chunkQueue.length >= MAX_LOCAL_QUEUE_SIZE) {
+      chunkQueue.shift();
+    }
+    chunkQueue.push(chunk);
+    void drainLocalQueue();
+    return;
   }
-  chunkQueue.push(chunk);
-  void drainQueue();
+
+  // Cloud mode: run up to MAX_CLOUD_IN_FLIGHT chunks concurrently for near-zero latency
+  if (cloudInFlight < MAX_CLOUD_IN_FLIGHT) {
+    dispatchCloudChunk(chunk);
+    return;
+  }
+
+  // When all cloud slots are saturated, keep only the latest waiting chunk
+  chunkQueue = [chunk];
 }
 
 async function stopCapture(notifyIdle = true): Promise<void> {
   isCapturing = false;
   chunkQueue = [];
   chunker.reset();
+  for (const ctrl of activeAbortControllers) {
+    try {
+      ctrl.abort();
+    } catch {
+      // Ignore
+    }
+  }
+  activeAbortControllers.clear();
+  cloudInFlight = 0;
+  latestDisplayedSeq = 0;
+  latestFinalSeq = 0;
 
   if (workletNode) {
     try {

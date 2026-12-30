@@ -4,6 +4,12 @@ import type { PtBrTranslator } from './translator';
 import type { CloudTranscriptResult, EngineProvider, KeyTestResult } from './types';
 import { arrayBufferToBase64, encodeWav } from './wav-encoder';
 
+export interface GeminiStreamOptions {
+  bilingual?: boolean;
+  onPartial?: (partial: CloudTranscriptResult) => void;
+  signal?: AbortSignal;
+}
+
 function buildTranslationSystemPrompt(sourceLabel: string): string {
   return [
     `Você é um tradutor profissional de legendas de vídeo de ${sourceLabel} para Português Brasileiro (pt-BR).`,
@@ -25,6 +31,7 @@ export async function transcribeAndTranslateWithGroq(
   recentContext: string[],
   fallbackTranslator: PtBrTranslator,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<CloudTranscriptResult> {
   const key = apiKey.trim();
   if (!key) {
@@ -44,6 +51,7 @@ export async function transcribeAndTranslateWithGroq(
     method: 'POST',
     headers: { Authorization: `Bearer ${key}` },
     body: form,
+    signal,
   });
 
   if (!sttRes.ok) {
@@ -66,12 +74,13 @@ export async function transcribeAndTranslateWithGroq(
       body: JSON.stringify({
         model: 'llama-3.1-8b-instant',
         temperature: 0.1,
-        max_tokens: 220,
+        max_tokens: 120,
         messages: [
           { role: 'system', content: buildTranslationSystemPrompt(lang.labelPtBr) },
           { role: 'user', content: buildContextUserPrompt(original, recentContext) },
         ],
       }),
+      signal,
     });
     if (trRes.ok) {
       const trData = (await trRes.json()) as {
@@ -80,7 +89,8 @@ export async function transcribeAndTranslateWithGroq(
       const ptBr = trData.choices?.[0]?.message?.content?.trim();
       if (ptBr) return { original, ptBr };
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     // Fallback below
   }
 
@@ -127,6 +137,148 @@ function buildGeminiCandidateModels(preferredModel?: string): string[] {
   return [...new Set(ordered)];
 }
 
+export function parseStreamedSubtitleText(
+  raw: string,
+  bilingual = true,
+): CloudTranscriptResult {
+  const trimmed = raw.replace(/^```(?:json|text)?\s*/i, '').replace(/\s*```$/, '').trim();
+  if (!trimmed || /^NONE\b/i.test(trimmed)) {
+    return { original: '', ptBr: '' };
+  }
+
+  if (trimmed.startsWith('{')) {
+    return parseGeminiJson(trimmed);
+  }
+
+  let ptBr = '';
+  let original = '';
+
+  const lines = trimmed.split(/\r?\n/);
+  for (const line of lines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const ptMatch = /^PT(?:[-_]BR)?\s*:\s*(.*)$/i.exec(clean);
+    if (ptMatch) {
+      ptBr = ptMatch[1].trim();
+      continue;
+    }
+    const origMatch = /^ORIG(?:INAL)?\s*:\s*(.*)$/i.exec(clean);
+    if (origMatch) {
+      original = origMatch[1].trim();
+      continue;
+    }
+    // If model omitted prefixes, treat the first non-empty line as PT-BR
+    if (!ptBr) {
+      ptBr = clean;
+    } else if (bilingual && !original) {
+      original = clean;
+    }
+  }
+
+  if (/^NONE\b/i.test(ptBr)) {
+    return { original: '', ptBr: '' };
+  }
+
+  return {
+    ptBr,
+    original: bilingual ? original : '',
+  };
+}
+
+interface GeminiResponsePayload {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+      }>;
+    };
+  }>;
+}
+
+function extractGeminiDeltaText(payload: GeminiResponsePayload): string {
+  const parts = payload.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  let text = '';
+  for (const part of parts) {
+    // CRITICAL: never leak thinking/reasoning traces into video subtitles
+    if (part.thought === true) continue;
+    if (typeof part.text === 'string') {
+      text += part.text;
+    }
+  }
+  return text;
+}
+
+async function consumeGeminiSseStream(
+  res: Response,
+  bilingual: boolean,
+  onPartial?: (partial: CloudTranscriptResult) => void,
+): Promise<string> {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    return await res.text();
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = '';
+  let accumulated = '';
+  let lastEmittedPt = '';
+
+  const processEventBlock = (block: string): void => {
+    const dataLines = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length === 0) return;
+
+    const payloadText = dataLines.join('\n');
+    if (!payloadText || payloadText === '[DONE]') return;
+
+    let parsedPayload: GeminiResponsePayload;
+    try {
+      parsedPayload = JSON.parse(payloadText) as GeminiResponsePayload;
+    } catch {
+      return;
+    }
+
+    const delta = extractGeminiDeltaText(parsedPayload);
+    if (!delta) return;
+    accumulated += delta;
+
+    if (onPartial) {
+      const partial = parseStreamedSubtitleText(accumulated, bilingual);
+      if (partial.ptBr.length >= 2 && partial.ptBr !== lastEmittedPt) {
+        lastEmittedPt = partial.ptBr;
+        onPartial(partial);
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    sseBuffer += decoder.decode(value, { stream: true });
+
+    let sepIndex = sseBuffer.search(/\r?\n\r?\n/);
+    while (sepIndex !== -1) {
+      const match = sseBuffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+      const sepLen = match ? match[0].length : 2;
+      const block = sseBuffer.slice(0, sepIndex);
+      sseBuffer = sseBuffer.slice(sepIndex + sepLen);
+      processEventBlock(block);
+      sepIndex = sseBuffer.search(/\r?\n\r?\n/);
+    }
+  }
+
+  sseBuffer += decoder.decode();
+  if (sseBuffer.trim()) {
+    processEventBlock(sseBuffer);
+  }
+
+  return accumulated;
+}
+
 export async function transcribeAndTranslateWithGemini(
   pcm: Float32Array,
   sourceLanguage: SourceLanguageCode,
@@ -134,49 +286,58 @@ export async function transcribeAndTranslateWithGemini(
   recentContext: string[],
   fetchImpl: typeof fetch = fetch,
   preferredModel: string = DEFAULT_GEMINI_MODEL,
+  options: GeminiStreamOptions = {},
 ): Promise<CloudTranscriptResult> {
   const key = apiKey.trim();
   if (!key) {
     throw new Error('Configure sua chave de API do Google Gemini nas Configurações.');
   }
 
+  const bilingual = options.bilingual !== false;
   const lang = getLanguageByCode(sourceLanguage);
   const wav = encodeWav(pcm, 16000);
   const audioBase64 = arrayBufferToBase64(wav);
   const ctxLine =
     recentContext.length > 0
-      ? `Contexto anterior para manter coerência (não repita): "${recentContext.slice(-2).join(' / ')}"`
+      ? `Contexto anterior (não repita): "${recentContext.slice(-2).join(' / ')}"`
       : '';
 
+  const formatInstruction = bilingual
+    ? 'Formato obrigatório (sem markdown, PT primeiro):\nPT: <tradução pt-BR>\nORIG: <fala original>'
+    : 'Formato obrigatório (sem markdown):\nPT: <tradução pt-BR>';
+
   const prompt = [
-    `Transcreva o áudio falado em ${lang.labelPtBr} (${lang.nativeLabel}) e traduza imediatamente para Português Brasileiro (pt-BR) natural para legendas.`,
-    'Se não houver fala humana inteligível (apenas silêncio, música ou ruído), retorne strings vazias.',
+    `Traduza a fala em ${lang.labelPtBr} (${lang.nativeLabel}) para legenda natural em Português Brasileiro.`,
+    'Se não houver fala humana inteligível, responda exatamente: NONE',
     ctxLine,
-    'Responda estritamente em JSON no formato: {"original":"...","ptBr":"..."}',
+    formatInstruction,
   ]
     .filter(Boolean)
     .join('\n');
 
-  const requestBody = JSON.stringify({
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { text: prompt },
-          {
-            inline_data: {
-              mime_type: 'audio/wav',
-              data: audioBase64,
+  const buildRequestBody = (includeThinkingConfig: boolean): string =>
+    JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: prompt },
+            {
+              inline_data: {
+                mime_type: 'audio/wav',
+                data: audioBase64,
+              },
             },
-          },
-        ],
+          ],
+        },
+      ],
+      generationConfig: {
+        maxOutputTokens: 160,
+        ...(includeThinkingConfig
+          ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+          : {}),
       },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    },
-  });
+    });
 
   const normalizedPreferred = normalizeGeminiModel(preferredModel);
   const candidates = buildGeminiCandidateModels(normalizedPreferred);
@@ -184,14 +345,15 @@ export async function transcribeAndTranslateWithGemini(
   let res: Response | null = null;
 
   for (const model of candidates) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const attempt = await fetchImpl(endpoint, {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    let attempt = await fetchImpl(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': key,
       },
-      body: requestBody,
+      body: buildRequestBody(true),
+      signal: options.signal,
     });
 
     if (attempt.status === 404) {
@@ -199,7 +361,30 @@ export async function transcribeAndTranslateWithGemini(
       continue;
     }
 
-    if (!attempt.ok) {
+    // Fallback gracefully if a specific Gemini model rejects thinkingConfig
+    if (attempt.status === 400) {
+      const errorText = await safeReadError(attempt);
+      if (/thinking/i.test(errorText)) {
+        attempt = await fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: buildRequestBody(false),
+          signal: options.signal,
+        });
+        if (attempt.status === 404) {
+          notFoundModels.push(model);
+          continue;
+        }
+        if (!attempt.ok) {
+          throw new Error(`Erro Gemini (${attempt.status}): ${await safeReadError(attempt)}`);
+        }
+      } else {
+        throw new Error(`Erro Gemini (400): ${errorText}`);
+      }
+    } else if (!attempt.ok) {
       throw new Error(`Erro Gemini (${attempt.status}): ${await safeReadError(attempt)}`);
     }
 
@@ -215,17 +400,32 @@ export async function transcribeAndTranslateWithGemini(
     );
   }
 
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
+  const contentType = res.headers?.get('content-type') ?? '';
+  let rawText = '';
+  if (contentType.includes('text/event-stream')) {
+    rawText = await consumeGeminiSseStream(res, bilingual, options.onPartial);
+  } else {
+    const data = (await res.json()) as GeminiResponsePayload;
+    rawText = extractGeminiDeltaText(data).trim();
+  }
+
   if (!rawText) {
     return { original: '', ptBr: '' };
   }
 
-  const parsed = parseGeminiJson(rawText);
-  const original = cleanWhisperText(parsed.original);
-  const ptBr = original ? parsed.ptBr.trim() : '';
+  const parsed = parseStreamedSubtitleText(rawText, bilingual);
+  const ptBr = parsed.ptBr.trim();
+  if (!ptBr) {
+    return { original: '', ptBr: '' };
+  }
+
+  if (!bilingual) {
+    const cleanedPt = cleanWhisperText(ptBr);
+    return cleanedPt ? { original: '', ptBr: cleanedPt } : { original: '', ptBr: '' };
+  }
+
+  const original = parsed.original ? cleanWhisperText(parsed.original) : '';
+  // Keep valid ptBr even if ORIG line wasn't emitted or got truncated
   return { original, ptBr };
 }
 
@@ -249,6 +449,7 @@ export async function transcribeAndTranslateWithOpenAI(
   recentContext: string[],
   fallbackTranslator: PtBrTranslator,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<CloudTranscriptResult> {
   const key = apiKey.trim();
   if (!key) {
@@ -267,6 +468,7 @@ export async function transcribeAndTranslateWithOpenAI(
     method: 'POST',
     headers: { Authorization: `Bearer ${key}` },
     body: form,
+    signal,
   });
 
   if (!sttRes.ok) {
@@ -289,12 +491,13 @@ export async function transcribeAndTranslateWithOpenAI(
       body: JSON.stringify({
         model: 'gpt-4o-mini',
         temperature: 0.1,
-        max_tokens: 220,
+        max_tokens: 120,
         messages: [
           { role: 'system', content: buildTranslationSystemPrompt(lang.labelPtBr) },
           { role: 'user', content: buildContextUserPrompt(original, recentContext) },
         ],
       }),
+      signal,
     });
     if (trRes.ok) {
       const trData = (await trRes.json()) as {
@@ -303,7 +506,8 @@ export async function transcribeAndTranslateWithOpenAI(
       const ptBr = trData.choices?.[0]?.message?.content?.trim();
       if (ptBr) return { original, ptBr };
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     // Fallback below
   }
 
