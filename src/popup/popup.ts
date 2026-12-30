@@ -330,4 +330,13 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
   renderState();
 });
 
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && 'legenda_ptbr_api_keys' in changes) {
+    void getApiKeys().then((keys) => {
+      currentKeys = keys;
+      renderControls();
+    });
+  }
+});
+
 void init();

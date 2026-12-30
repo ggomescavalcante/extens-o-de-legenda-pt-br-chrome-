@@ -131,6 +131,34 @@ async function persistSettings(partial: Parameters<typeof saveSettings>[0]): Pro
   showSavedToast();
 }
 
+function setSavedFeedback(
+  provider: Exclude<EngineProvider, 'local'>,
+  hasValue: boolean,
+): void {
+  const feedback = document.getElementById(`${provider}-feedback`) as HTMLDivElement | null;
+  if (!feedback) return;
+  if (hasValue) {
+    feedback.className = 'key-feedback ok';
+    feedback.textContent = 'Chave salva neste dispositivo.';
+  } else {
+    feedback.className = 'key-feedback';
+    feedback.textContent = 'Chave removida.';
+  }
+}
+
+async function saveProviderKey(
+  provider: Exclude<EngineProvider, 'local'>,
+  rawValue: string,
+  showFeedback = true,
+): Promise<void> {
+  const trimmed = rawValue.trim();
+  if (provider === 'groq') await saveApiKeys({ groqApiKey: trimmed });
+  if (provider === 'gemini') await saveApiKeys({ geminiApiKey: trimmed });
+  if (provider === 'openai') await saveApiKeys({ openaiApiKey: trimmed });
+  showSavedToast();
+  if (showFeedback) setSavedFeedback(provider, Boolean(trimmed));
+}
+
 async function init(): Promise<void> {
   populateLanguages();
   currentSettings = await getSettings();
@@ -138,6 +166,9 @@ async function init(): Promise<void> {
   groqKeyInput.value = keys.groqApiKey;
   geminiKeyInput.value = keys.geminiApiKey;
   openaiKeyInput.value = keys.openaiApiKey;
+  if (keys.groqApiKey) setSavedFeedback('groq', true);
+  if (keys.geminiApiKey) setSavedFeedback('gemini', true);
+  if (keys.openaiApiKey) setSavedFeedback('openai', true);
   applySettingsToForm();
 
   // Bind engine radio cards
@@ -231,14 +262,48 @@ async function init(): Promise<void> {
   });
 
   // API keys (stored exclusively in chrome.storage.local)
-  groqKeyInput.addEventListener('change', () => {
-    void saveApiKeys({ groqApiKey: groqKeyInput.value }).then(showSavedToast);
-  });
-  geminiKeyInput.addEventListener('change', () => {
-    void saveApiKeys({ geminiApiKey: geminiKeyInput.value }).then(showSavedToast);
-  });
-  openaiKeyInput.addEventListener('change', () => {
-    void saveApiKeys({ openaiApiKey: openaiKeyInput.value }).then(showSavedToast);
+  const keyDebounceTimers: Partial<Record<Exclude<EngineProvider, 'local'>, number>> = {};
+  const bindKeyInput = (
+    provider: Exclude<EngineProvider, 'local'>,
+    input: HTMLInputElement,
+  ): void => {
+    input.addEventListener('input', () => {
+      const existing = keyDebounceTimers[provider];
+      if (existing !== undefined) window.clearTimeout(existing);
+      keyDebounceTimers[provider] = window.setTimeout(() => {
+        delete keyDebounceTimers[provider];
+        void saveProviderKey(provider, input.value);
+      }, 200);
+    });
+    const flushSave = (): void => {
+      const existing = keyDebounceTimers[provider];
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        delete keyDebounceTimers[provider];
+      }
+      void saveProviderKey(provider, input.value);
+    };
+    input.addEventListener('change', flushSave);
+    input.addEventListener('blur', flushSave);
+  };
+
+  bindKeyInput('groq', groqKeyInput);
+  bindKeyInput('gemini', geminiKeyInput);
+  bindKeyInput('openai', openaiKeyInput);
+
+  // Explicit Save API key buttons
+  document.querySelectorAll<HTMLButtonElement>('[data-save-provider]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const provider = btn.dataset.saveProvider as Exclude<EngineProvider, 'local'>;
+      const input =
+        provider === 'groq' ? groqKeyInput : provider === 'gemini' ? geminiKeyInput : openaiKeyInput;
+      const existing = keyDebounceTimers[provider];
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        delete keyDebounceTimers[provider];
+      }
+      void saveProviderKey(provider, input.value);
+    });
   });
 
   // Toggle password visibility
@@ -260,9 +325,7 @@ async function init(): Promise<void> {
       const feedback = document.getElementById(`${provider}-feedback`) as HTMLDivElement;
 
       // Save key first
-      if (provider === 'groq') await saveApiKeys({ groqApiKey: input.value });
-      if (provider === 'gemini') await saveApiKeys({ geminiApiKey: input.value });
-      if (provider === 'openai') await saveApiKeys({ openaiApiKey: input.value });
+      await saveProviderKey(provider, input.value, false);
 
       btn.disabled = true;
       feedback.className = 'key-feedback';

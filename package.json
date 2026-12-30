@@ -1,6 +1,6 @@
 {
   "name": "legenda-pt-br-extension",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "Extensão Chrome (Manifest V3) para legendar vídeos fora do YouTube (mesmo sem legendas nativas) de 6 idiomas para Português Brasileiro.",
