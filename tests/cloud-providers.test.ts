@@ -55,7 +55,7 @@ describe('cloud-providers', () => {
     });
   });
 
-  it('uses gemini-3.5-flash-lite by default (never gemini-2.5-flash)', async () => {
+  it('uses gemini-3.5-flash-lite with x-goog-api-key header and no query param key', async () => {
     const mockFetch = vi.fn().mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -73,14 +73,17 @@ describe('cloud-providers', () => {
     const result = await transcribeAndTranslateWithGemini(
       SAMPLE_PCM,
       'ja',
-      'AIza_test',
+      'AQ.fake_test_key',
       [],
       mockFetch,
     );
     expect(result).toEqual({ original: 'こんにちは', ptBr: 'Olá!' });
     const calledUrl = String(mockFetch.mock.calls[0]?.[0] ?? '');
+    const calledInit = mockFetch.mock.calls[0]?.[1] as { headers?: Record<string, string> } | undefined;
     expect(calledUrl).toContain(`models/${DEFAULT_GEMINI_MODEL}:generateContent`);
     expect(calledUrl).not.toContain('gemini-2.5-flash');
+    expect(calledUrl).not.toContain('key=');
+    expect(calledInit?.headers?.['x-goog-api-key']).toBe('AQ.fake_test_key');
   });
 
   it('auto-fails over to next Gemini model on HTTP 404 and caches the working model', async () => {
@@ -191,9 +194,14 @@ describe('cloud-providers', () => {
         { status: 200 },
       ),
     );
-    const geminiResult = await testCloudProviderKey('gemini', 'AIza_ok', geminiOkFetch);
+    const geminiResult = await testCloudProviderKey('gemini', 'AQ.fake_test_key', geminiOkFetch);
     expect(geminiResult.ok).toBe(true);
     expect(geminiResult.message).toContain('gemini-3.5-flash-lite');
+    const geminiTestUrl = String(geminiOkFetch.mock.calls[0]?.[0] ?? '');
+    const geminiTestInit = geminiOkFetch.mock.calls[0]?.[1] as { headers?: Record<string, string> } | undefined;
+    expect(geminiTestUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(geminiTestUrl).not.toContain('key=');
+    expect(geminiTestInit?.headers?.['x-goog-api-key']).toBe('AQ.fake_test_key');
 
     const badFetch = vi.fn().mockResolvedValueOnce(new Response('unauth', { status: 401 }));
     expect(await testCloudProviderKey('openai', 'sk_bad', badFetch)).toMatchObject({ ok: false });

@@ -184,10 +184,13 @@ export async function transcribeAndTranslateWithGemini(
   let res: Response | null = null;
 
   for (const model of candidates) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const attempt = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': key,
+      },
       body: requestBody,
     });
 
@@ -329,8 +332,9 @@ export async function testCloudProviderKey(
         headers: { Authorization: `Bearer ${key}` },
       });
     } else {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
-      res = await fetchImpl(endpoint);
+      res = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': key },
+      });
     }
 
     if (res.ok) {
